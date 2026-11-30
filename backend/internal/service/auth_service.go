@@ -67,6 +67,7 @@ func (s *AuthService) generateToken(user *models.User) (string, error) {
 }
 
 func (s *AuthService) HashPassword(password string) (string, error) {
-	bytes, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	// Use cost 12 for stronger security (matches seed data)
+	bytes, err := bcrypt.GenerateFromPassword([]byte(password), 12)
 	return string(bytes), err
 }

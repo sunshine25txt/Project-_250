@@ -68,8 +68,13 @@ func (s *UserService) CreateUser(ctx context.Context, req models.CreateUserReque
 		return nil, errors.New("name, email and password are required")
 	}
 
-	if req.Role != models.RoleAdmin && req.Role != models.RoleTeacher && req.Role != models.RoleStudent {
-		return nil, errors.New("invalid role: must be admin, teacher, or student")
+	if len(req.Password) < 8 {
+		return nil, errors.New("password must be at least 8 characters long")
+	}
+
+	// Only allow student and teacher roles via this service
+	if req.Role != models.RoleTeacher && req.Role != models.RoleStudent {
+		return nil, errors.New("invalid role: must be teacher or student")
 	}
 
 	existing, err := s.userRepo.GetByEmail(ctx, req.Email)

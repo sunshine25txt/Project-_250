@@ -74,8 +74,8 @@ func (h *UserHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "Password is required")
 		return
 	}
-	if len(req.Password) < 4 {
-		WriteError(w, http.StatusBadRequest, "Password must be at least 4 characters long")
+	if len(req.Password) < 8 {
+		WriteError(w, http.StatusBadRequest, "Password must be at least 8 characters long")
 		return
 	}
 
@@ -86,6 +86,12 @@ func (h *UserHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Role = models.RoleStudent
+	}
+
+	// Block admin role creation - only for protected internal use
+	if req.Role == models.RoleAdmin {
+		WriteError(w, http.StatusForbidden, "admin accounts cannot be created via this endpoint")
+		return
 	}
 
 	// Check previous database for existing email

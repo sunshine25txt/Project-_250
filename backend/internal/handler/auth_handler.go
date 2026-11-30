@@ -63,8 +63,8 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "Password is required")
 		return
 	}
-	if len(req.Password) < 4 {
-		WriteError(w, http.StatusBadRequest, "Password must be at least 4 characters long")
+	if len(req.Password) < 8 {
+		WriteError(w, http.StatusBadRequest, "Password must be at least 8 characters long")
 		return
 	}
 
@@ -72,7 +72,8 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	if req.Role == "" {
 		req.Role = models.RoleStudent
 	}
-	if req.Role != models.RoleStudent && req.Role != models.RoleTeacher && req.Role != models.RoleAdmin {
+	// Block public admin registration - only existing admins can create admin accounts
+	if req.Role != models.RoleStudent && req.Role != models.RoleTeacher {
 		WriteError(w, http.StatusBadRequest, "Role must be 'student' or 'teacher'")
 		return
 	}

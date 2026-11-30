@@ -142,7 +142,7 @@ export const Login = () => {
 
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
-                Password * (min 4 characters)
+                Password * (min 8 characters)
               </label>
               <input
                 type="password"
