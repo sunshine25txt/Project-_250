@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>EduPulse - School Management MVP Complete Guide</title>
+<style>
+  @page {
+    size: A4;
+    margin: 20mm 15mm 20mm 15mm;
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #1e293b;
+    line-height: 1.6;
+    font-size: 11pt;
+    margin: 0;
+    padding: 0;
+  }
+  h1 {
+    color: #312e81;
+    font-size: 24pt;
+    margin-top: 0;
+    padding-bottom: 8px;
+    border-bottom: 3px solid #4f46e5;
+  }
+  h2 {
+    color: #4338ca;
+    font-size: 16pt;
+    margin-top: 24px;
+    padding-bottom: 4px;
+    border-bottom: 1.5px solid #e2e8f0;
+    page-break-after: avoid;
+  }
+  h3 {
+    color: #1e293b;
+    font-size: 13pt;
+    margin-top: 16px;
+    page-break-after: avoid;
+  }
+  p, li {
+    font-size: 10.5pt;
+    color: #334155;
+  }
+  code {
+    background-color: #f1f5f9;
+    color: #4338ca;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 9.5pt;
+  }
+  pre {
+    background-color: #0f172a;
+    color: #f8fafc;
+    padding: 12px 16px;
+    border-radius: 8px;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 9pt;
+    overflow-x: auto;
+    page-break-inside: avoid;
+    line-height: 1.45;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 16px 0;
+    page-break-inside: avoid;
+  }
+  th {
+    background-color: #4f46e5;
+    color: #ffffff;
+    font-weight: 600;
+    text-align: left;
+    padding: 8px 12px;
+    font-size: 10pt;
+  }
+  td {
+    border: 1px solid #e2e8f0;
+    padding: 8px 12px;
+    font-size: 9.5pt;
+  }
+  tr:nth-child(even) {
+    background-color: #f8fafc;
+  }
+  .card {
+    background-color: #f8fafc;
+    border-left: 4px solid #4f46e5;
+    padding: 12px 16px;
+    margin: 16px 0;
+    border-radius: 0 8px 8px 0;
+    page-break-inside: avoid;
+  }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    font-size: 8.5pt;
+    font-weight: 600;
+    text-transform: uppercase;
+  }
+  .badge-admin { background-color: #ede9fe; color: #6d28d9; }
+  .badge-teacher { background-color: #d1fae5; color: #047857; }
+  .badge-student { background-color: #dbeafe; color: #1d4ed8; }
+  .footer {
+    margin-top: 30px;
+    font-size: 9pt;
+    color: #94a3b8;
+    text-align: center;
+    border-top: 1px solid #e2e8f0;
+    padding-top: 10px;
+  }
+</style>
+</head>
+<body>
+
+<h1>EduPulse — School Management MVP</h1>
+<p><strong>Architecture, Deployment, Database & Password Administration Manual</strong></p>
+
+<div class="card">
+  <strong>Stack Specifications (Strict):</strong><br>
+  • <strong>Backend:</strong> Go 1.24+ | Chi Router v5 | PostgreSQL 16 | pgx/v5 (pgxpool) | JWT Auth<br>
+  • <strong>Frontend:</strong> React 18 | Vite | Tailwind CSS | Lucide Icons<br>
+  • <strong>Deployment:</strong> Multi-Stage Docker Containers with Docker Compose Orchestration
+</div>
+
+<h2>1. System Architecture & How Everything Works</h2>
+<p>The application follows a production-ready, modular architecture separating presentation, business logic, and persistence:</p>
+
+<pre>
+[User Browser: http://localhost:3000]
+              │
+              ▼ (Port 3000)
+[Container: school_frontend (Nginx)]
+   ├── Serves React + Tailwind SPA (/)
+   └── Proxies API Requests (/api/) ──► [Container: school_backend (Port 8080)]
+                                                │
+                                                ▼ (pgx/v5 Connection Pool)
+                                        [Container: school_postgres (Port 5432)]
+                                         Database: school_db (Volume: postgres_data)
+</pre>
+
+<h3>Clean 3-Tier Backend Layout</h3>
+<ul>
+  <li><strong>Handler Layer (<code>backend/internal/handler/</code>):</strong> Parses HTTP incoming requests, handles URL parameters, and formats JSON responses.</li>
+  <li><strong>Service Layer (<code>backend/internal/service/</code>):</strong> Implements business rules, bcrypt password comparison, JWT generation, grade averages, and statistics.</li>
+  <li><strong>Repository Layer (<code>backend/internal/repository/</code>):</strong> Direct PostgreSQL operations via prepared SQL and <code>pgxpool</code> connection pooling.</li>
+</ul>
+
+<h2>2. How Docker & Docker Compose Work Here</h2>
+<p>Three coordinated containers are managed by <code>docker-compose.yml</code>:</p>
+<table>
+  <tr>
+    <th>Container Name</th>
+    <th>Role & Technology</th>
+    <th>Ports (Host : Container)</th>
+    <th>Key Responsibility</th>
+  </tr>
+  <tr>
+    <td><strong>school_postgres</strong></td>
+    <td>PostgreSQL 16 Alpine</td>
+    <td><code>5433:5432</code></td>
+    <td>Persists database state in named volume <code>postgres_data</code>; boots schema from <code>db/init.sql</code>.</td>
+  </tr>
+  <tr>
+    <td><strong>school_backend</strong></td>
+    <td>Go 1.24+ / Alpine</td>
+    <td><code>8080:8080</code></td>
+    <td>Executes REST API endpoints, verifies JWT tokens, and executes business logic.</td>
+  </tr>
+  <tr>
+    <td><strong>school_frontend</strong></td>
+    <td>React + Vite + Nginx</td>
+    <td><code>3000:80</code></td>
+    <td>Serves optimized UI and reverse-proxies <code>/api/*</code> to <code>backend:8080</code>.</td>
+  </tr>
+</table>
+
+<h2>3. Running in Antigravity, VS Code, or Another Editor</h2>
+<ol>
+  <li><strong>Open Folder:</strong> In VS Code or Antigravity, go to <code>File -&gt; Open Folder</code> and select <code>new_project</code>.</li>
+  <li><strong>Launch Integrated Terminal:</strong> Press <code>Ctrl + `</code>.</li>
+  <li><strong>Start Application:</strong>
+    <pre>docker compose up --build -d</pre>
+  </li>
+  <li><strong>Open Web Portal:</strong> Navigate in your web browser to <strong>http://localhost:3000</strong>.</li>
+  <li><strong>Stop Containers:</strong>
+    <pre>docker compose down</pre>
+  </li>
+</ol>
+
+<h2>4. Database Configuration & Data Source (DS) Details</h2>
+<table>
+  <tr>
+    <th>Configuration Item</th>
+    <th>Inside Docker Network</th>
+    <th>From Your Host OS (VS Code / DBeaver)</th>
+  </tr>
+  <tr>
+    <td><strong>Host</strong></td>
+    <td><code>db</code></td>
+    <td><code>localhost</code> / <code>127.0.0.1</code></td>
+  </tr>
+  <tr>
+    <td><strong>Port</strong></td>
+    <td><code>5432</code></td>
+    <td><code>5433</code> (mapped to prevent host conflict)</td>
+  </tr>
+  <tr>
+    <td><strong>Database Name</strong></td>
+    <td><code>school_db</code></td>
+    <td><code>school_db</code></td>
+  </tr>
+  <tr>
+    <td><strong>User / Password</strong></td>
+    <td><code>postgres</code> / <code>postgres</code></td>
+    <td><code>postgres</code> / <code>postgres</code></td>
+  </tr>
+  <tr>
+    <td><strong>Connection URL</strong></td>
+    <td><code>postgres://postgres:postgres@db:5432/school_db?sslmode=disable</code></td>
+    <td><code>postgres://postgres:postgres@localhost:5433/school_db?sslmode=disable</code></td>
+  </tr>
+</table>
+
+<h3>Inspecting Tables via Command Line</h3>
+<pre>
+# Access interactive PostgreSQL shell inside container:
+docker exec -it school_postgres psql -U postgres -d school_db
+
+# Helpful commands:
+\dt                              -- List all tables
+SELECT * FROM users;             -- Show all users
+SELECT * FROM classes;           -- Show classes
+SELECT * FROM attendance;        -- Show attendance sheet
+SELECT * FROM grades;            -- Show gradebook entries
+\q                               -- Exit shell
+</pre>
+
+<h2>5. Password Management & Changing Passwords</h2>
+<p>Passwords in EduPulse are cryptographically secured using <strong>bcrypt</strong> (salt cost 12). Plain text passwords are never stored.</p>
+
+<h3>How to Change a Password (SQL Method)</h3>
+<p>1. Generate a new bcrypt hash for your new password using Python or Go:</p>
+<pre>python3 -c "import bcrypt; print(bcrypt.hashpw(b'MyNewPassword2026', bcrypt.gensalt(12)).decode())"</pre>
+
+<p>2. Update the user row directly in PostgreSQL:</p>
+<pre>docker exec -it school_postgres psql -U postgres -d school_db -c "
+UPDATE users 
+SET password_hash = '$2b$12$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy' 
+WHERE email = 'admin@school.com';
+"</pre>
+
+<h3>Changing Passwords via Application UI</h3>
+<p>Admins can add new students or teachers directly from the web interface under <strong>Students</strong> or <strong>Teachers</strong>. The Go backend automatically hashes the entered password using bcrypt before persisting it.</p>
+
+<h2>6. Pre-Seeded Demo Accounts</h2>
+<table>
+  <tr>
+    <th>Role</th>
+    <th>Email</th>
+    <th>Password</th>
+    <th>Capabilities</th>
+  </tr>
+  <tr>
+    <td><span class="badge badge-admin">Admin</span></td>
+    <td><code>admin@school.com</code></td>
+    <td><code>admin123</code></td>
+    <td>Class management, student/teacher rosters, notices, full oversight.</td>
+  </tr>
+  <tr>
+    <td><span class="badge badge-teacher">Teacher</span></td>
+    <td><code>sarah.smith@school.com</code></td>
+    <td><code>teacher123</code></td>
+    <td>Mark attendance sheets, enter student marks, post notices.</td>
+  </tr>
+  <tr>
+    <td><span class="badge badge-student">Student</span></td>
+    <td><code>alex.morgan@school.com</code></td>
+    <td><code>student123</code></td>
+    <td>View enrolled courses, personal report cards, and attendance log.</td>
+  </tr>
+</table>
+
+<div class="footer">
+  EduPulse School Management MVP Documentation • Generated on October 9, 2026
+</div>
+
+</body>
+</html>
