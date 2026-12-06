@@ -1,75 +1,91 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
-	"school-management-backend/internal/middleware"
 	"school-management-backend/internal/models"
 	"school-management-backend/internal/service"
 )
 
 type AnnouncementHandler struct {
-	announcementService *service.AnnouncementService
+	service *service.AnnouncementService
 }
 
-func NewAnnouncementHandler(announcementService *service.AnnouncementService) *AnnouncementHandler {
-	return &AnnouncementHandler{announcementService: announcementService}
+func NewAnnouncementHandler(s *service.AnnouncementService) *AnnouncementHandler {
+	return &AnnouncementHandler{service: s}
+}
+
+func (h *AnnouncementHandler) Classes(w http.ResponseWriter, r *http.Request) {
+	classes, err := h.service.Classes(r.Context(), operator(r))
+	operationResult(w, r, http.StatusOK, classes, err)
 }
 
 func (h *AnnouncementHandler) ListAnnouncements(w http.ResponseWriter, r *http.Request) {
-	limitStr := r.URL.Query().Get("limit")
-	limit := 10
-	if limitStr != "" {
-		if l, err := strconv.Atoi(limitStr); err == nil {
-			limit = l
+	limit, offset := 20, 0
+	for _, item := range []struct {
+		name string
+		dest *int
+		min  int
+		max  int
+	}{{"limit", &limit, 1, 100}, {"offset", &offset, 0, 100000}} {
+		if raw := r.URL.Query().Get(item.name); raw != "" {
+			value, err := strconv.Atoi(raw)
+			if err != nil || value < item.min || value > item.max {
+				WriteError(w, http.StatusBadRequest, "Invalid announcement pagination")
+				return
+			}
+			*item.dest = value
 		}
 	}
-
-	list, err := h.announcementService.ListAnnouncements(r.Context(), limit)
-	if err != nil {
-		WriteError(w, http.StatusInternalServerError, err.Error())
+	id, ok := optionalID(w, r.URL.Query().Get("id"), "Announcement")
+	if !ok {
 		return
 	}
-
-	WriteJSON(w, http.StatusOK, list)
+	rows, err := h.service.List(r.Context(), operator(r), limit, offset, id)
+	operationResult(w, r, http.StatusOK, rows, err)
 }
 
-func (h *AnnouncementHandler) CreateAnnouncement(w http.ResponseWriter, r *http.Request) {
-	claims, ok := middleware.GetUserFromContext(r.Context())
+func (h *AnnouncementHandler) Unread(w http.ResponseWriter, r *http.Request) {
+	count, err := h.service.Unread(r.Context(), operator(r))
+	operationResult(w, r, http.StatusOK, map[string]int{"count": count}, err)
+}
+
+func (h *AnnouncementHandler) MarkRead(w http.ResponseWriter, r *http.Request) {
+	id, ok := optionalID(w, chi.URLParam(r, "id"), "Announcement")
+	if ok {
+		err := h.service.MarkRead(r.Context(), operator(r), id)
+		operationResult(w, r, http.StatusNoContent, nil, err)
+	}
+}
+
+func (h *AnnouncementHandler) SaveAnnouncement(w http.ResponseWriter, r *http.Request) {
+	id, ok := optionalID(w, chi.URLParam(r, "id"), "Announcement")
 	if !ok {
-		WriteError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-
-	var req models.CreateAnnouncementRequest
-	if err := DecodeJSON(r, &req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid request body")
+	var input models.AnnouncementItem
+	if !operationInput(w, r, &input) {
 		return
 	}
-
-	announcement, err := h.announcementService.CreateAnnouncement(r.Context(), claims.UserID, req)
-	if err != nil {
+	err := h.service.Save(r.Context(), operator(r), id, &input)
+	if errors.Is(err, service.ErrAnnouncementContent) {
 		WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-
-	WriteJSON(w, http.StatusCreated, announcement)
+	status := http.StatusCreated
+	if id > 0 {
+		status = http.StatusOK
+	}
+	operationResult(w, r, status, input, err)
 }
 
-func (h *AnnouncementHandler) DeleteAnnouncement(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid announcement id")
-		return
+func (h *AnnouncementHandler) ArchiveAnnouncement(w http.ResponseWriter, r *http.Request) {
+	id, ok := optionalID(w, chi.URLParam(r, "id"), "Announcement")
+	if ok {
+		err := h.service.Archive(r.Context(), operator(r), id)
+		operationResult(w, r, http.StatusNoContent, nil, err)
 	}
-
-	if err := h.announcementService.DeleteAnnouncement(r.Context(), id); err != nil {
-		WriteError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	WriteJSON(w, http.StatusOK, map[string]string{"message": "announcement deleted successfully"})
 }

@@ -15,33 +15,61 @@ const (
 
 // User represents a user entity
 type User struct {
-	ID           int       `json:"id"`
-	Name         string    `json:"name"`
-	Email        string    `json:"email"`
-	PasswordHash string    `json:"-"`
-	Role         string    `json:"role"`
-	Phone        string    `json:"phone,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	StudentProfile
+	ClassID         int       `json:"class_id,omitempty"`
+	ID              int       `json:"id"`
+	Name            string    `json:"name"`
+	Email           string    `json:"email"`
+	PasswordHash    string    `json:"-"`
+	Role            string    `json:"role"`
+	Phone           string    `json:"phone,omitempty"`
+	AvatarURL       string    `json:"avatar_url,omitempty"`
+	SemesterID      int       `json:"semester_id,omitempty"`
+	SemesterName    string    `json:"semester_name,omitempty"`
+	AcademicGroup   string    `json:"academic_group,omitempty"`
+	RollNumber      string    `json:"roll_number,omitempty"`
+	Section         string    `json:"section,omitempty"`
+	OptionalSubject string    `json:"optional_subject,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 type UserResponse struct {
-	ID        int       `json:"id"`
-	Name      string    `json:"name"`
-	Email     string    `json:"email"`
-	Role      string    `json:"role"`
-	Phone     string    `json:"phone,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	StudentProfile
+	ArchivedAt      *time.Time `json:"archived_at,omitempty"`
+	ClassID         int        `json:"class_id,omitempty"`
+	ID              int        `json:"id"`
+	Name            string     `json:"name"`
+	Email           string     `json:"email"`
+	Role            string     `json:"role"`
+	Phone           string     `json:"phone,omitempty"`
+	AvatarURL       string     `json:"avatar_url,omitempty"`
+	SemesterID      int        `json:"semester_id,omitempty"`
+	SemesterName    string     `json:"semester_name,omitempty"`
+	AcademicGroup   string     `json:"academic_group,omitempty"`
+	RollNumber      string     `json:"roll_number,omitempty"`
+	Section         string     `json:"section,omitempty"`
+	OptionalSubject string     `json:"optional_subject,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
 func (u *User) ToResponse() UserResponse {
 	return UserResponse{
-		ID:        u.ID,
-		Name:      u.Name,
-		Email:     u.Email,
-		Role:      u.Role,
-		Phone:     u.Phone,
-		CreatedAt: u.CreatedAt,
+		StudentProfile:  u.StudentProfile,
+		ClassID:         u.ClassID,
+		ID:              u.ID,
+		Name:            u.Name,
+		Email:           u.Email,
+		Role:            u.Role,
+		Phone:           u.Phone,
+		AvatarURL:       u.AvatarURL,
+		SemesterID:      u.SemesterID,
+		SemesterName:    u.SemesterName,
+		AcademicGroup:   u.AcademicGroup,
+		RollNumber:      u.RollNumber,
+		Section:         u.Section,
+		OptionalSubject: u.OptionalSubject,
+		CreatedAt:       u.CreatedAt,
 	}
 }
 
@@ -51,20 +79,55 @@ type LoginRequest struct {
 	Password string `json:"password"`
 }
 
+type UpdateProfileRequest struct {
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatar_url"`
+}
+
+type GoogleAuthRequest struct {
+	IDToken string `json:"id_token"`
+	Name    string `json:"name,omitempty"`
+	Role    string `json:"role,omitempty"`
+	Phone   string `json:"phone,omitempty"`
+}
+
+type GoogleProfile struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+type ForgotPasswordRequest struct {
+	Email string `json:"email"`
+}
+
+type ResetPasswordRequest struct {
+	Email       string `json:"email"`
+	OTP         string `json:"otp"`
+	NewPassword string `json:"new_password"`
+}
+
 type LoginResponse struct {
-	Token string       `json:"token"`
-	User  UserResponse `json:"user"`
+	Token             string         `json:"token,omitempty"`
+	User              UserResponse   `json:"user,omitempty"`
+	NeedsRegistration bool           `json:"needs_registration,omitempty"`
+	GoogleProfile     *GoogleProfile `json:"google_profile,omitempty"`
 }
 
 type CreateUserRequest struct {
-	Name     string `json:"name"`
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	Role     string `json:"role"`
-	Phone    string `json:"phone,omitempty"`
+	StudentProfile
+	EnrollmentDetails
+	ClassID     int    `json:"class_id"`
+	AdmissionID int    `json:"admission_id,omitempty"`
+	Section     string `json:"section,omitempty"`
+	Name        string `json:"name"`
+	Email       string `json:"email"`
+	Password    string `json:"password"`
+	Role        string `json:"role"`
+	Phone       string `json:"phone,omitempty"`
 }
 
-// JWT Claims
+const SessionTokenIssuer = "school-management-api"
+
 type JWTClaims struct {
 	UserID int    `json:"user_id"`
 	Email  string `json:"email"`
@@ -75,23 +138,28 @@ type JWTClaims struct {
 
 // Class represents a course/class
 type Class struct {
-	ID          int       `json:"id"`
-	Name        string    `json:"name"`
-	Section     string    `json:"section"`
-	TeacherID   *int      `json:"teacher_id,omitempty"`
-	TeacherName *string   `json:"teacher_name,omitempty"`
-	Room        string    `json:"room,omitempty"`
-	Schedule    string    `json:"schedule,omitempty"`
-	StudentCount int      `json:"student_count,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
+	AcademicPeriodID  *int       `json:"academic_period_id,omitempty"`
+	CurriculumLevelID *int       `json:"curriculum_level_id,omitempty"`
+	ArchivedAt        *time.Time `json:"archived_at,omitempty"`
+	ID                int        `json:"id"`
+	Name              string     `json:"name"`
+	Section           string     `json:"section"`
+	TeacherID         *int       `json:"teacher_id,omitempty"`
+	TeacherName       *string    `json:"teacher_name,omitempty"`
+	Room              string     `json:"room,omitempty"`
+	Schedule          string     `json:"schedule,omitempty"`
+	StudentCount      int        `json:"student_count,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
 }
 
 type CreateClassRequest struct {
-	Name      string `json:"name"`
-	Section   string `json:"section"`
-	TeacherID *int   `json:"teacher_id,omitempty"`
-	Room      string `json:"room,omitempty"`
-	Schedule  string `json:"schedule,omitempty"`
+	AcademicPeriodID  *int   `json:"academic_period_id"`
+	CurriculumLevelID *int   `json:"curriculum_level_id"`
+	Name              string `json:"name"`
+	Section           string `json:"section"`
+	TeacherID         *int   `json:"teacher_id,omitempty"`
+	Room              string `json:"room,omitempty"`
+	Schedule          string `json:"schedule,omitempty"`
 }
 
 type ClassDetail struct {
@@ -105,20 +173,24 @@ type EnrollRequest struct {
 
 // Attendance
 type AttendanceRecord struct {
-	ID          int       `json:"id"`
-	ClassID     int       `json:"class_id"`
-	StudentID   int       `json:"student_id"`
-	StudentName string    `json:"student_name,omitempty"`
-	Date        string    `json:"date"`
-	Status      string    `json:"status"` // present, absent, late, excused
-	Remarks     string    `json:"remarks,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
+	EnrollmentID int        `json:"enrollment_id,omitempty"`
+	UpdatedAt    *time.Time `json:"updated_at,omitempty"`
+	ID           int        `json:"id"`
+	ClassID      int        `json:"class_id"`
+	StudentID    int        `json:"student_id"`
+	StudentName  string     `json:"student_name,omitempty"`
+	Date         string     `json:"date"`
+	Status       string     `json:"status"` // present, absent, late, excused
+	Remarks      string     `json:"remarks,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
 }
 
 type AttendanceItem struct {
-	StudentID int    `json:"student_id"`
-	Status    string `json:"status"`
-	Remarks   string `json:"remarks,omitempty"`
+	EnrollmentID int        `json:"enrollment_id"`
+	UpdatedAt    *time.Time `json:"updated_at"`
+	StudentID    int        `json:"student_id"`
+	Status       string     `json:"status"`
+	Remarks      string     `json:"remarks,omitempty"`
 }
 
 type SaveAttendanceRequest struct {
@@ -140,37 +212,70 @@ type Grade struct {
 	GradedAt       time.Time `json:"graded_at"`
 }
 
-type CreateGradeRequest struct {
-	ClassID        int     `json:"class_id"`
-	StudentID      int     `json:"student_id"`
-	AssignmentName string  `json:"assignment_name"`
-	Score          float64 `json:"score"`
-	MaxScore       float64 `json:"max_score"`
+type FeeInvoice struct {
+	ID                 int        `json:"id"`
+	StudentID          int        `json:"student_id"`
+	StudentName        string     `json:"student_name,omitempty"`
+	StudentEmail       string     `json:"student_email,omitempty"`
+	Title              string     `json:"title"`
+	Description        string     `json:"description,omitempty"`
+	Amount             float64    `json:"amount"`
+	DueDate            string     `json:"due_date,omitempty"`
+	Status             string     `json:"status"`
+	PaymentReference   string     `json:"payment_reference,omitempty"`
+	PaymentSubmittedAt *time.Time `json:"payment_submitted_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	SemesterID         int        `json:"semester_id,omitempty"`
+	SemesterName       string     `json:"semester_name,omitempty"`
 }
 
-// Announcement
-type Announcement struct {
-	ID         int       `json:"id"`
-	Title      string    `json:"title"`
-	Content    string    `json:"content"`
-	Category   string    `json:"category"`
-	AuthorID   *int      `json:"author_id,omitempty"`
-	AuthorName *string   `json:"author_name,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
+type CreateFeeInvoiceRequest struct {
+	StudentID   int     `json:"student_id"`
+	Title       string  `json:"title"`
+	Description string  `json:"description"`
+	Amount      float64 `json:"amount"`
+	DueDate     string  `json:"due_date"`
+	SemesterID  int     `json:"semester_id"`
 }
 
-type CreateAnnouncementRequest struct {
-	Title    string `json:"title"`
-	Content  string `json:"content"`
-	Category string `json:"category"`
+type SubmitFeePaymentRequest struct {
+	Reference string `json:"reference"`
 }
 
-// Dashboard Stats
-type DashboardStats struct {
-	TotalStudents   int               `json:"total_students"`
-	TotalTeachers   int               `json:"total_teachers"`
-	TotalClasses    int               `json:"total_classes"`
-	AttendanceRate  float64           `json:"attendance_rate"`
-	RecentGrades    []Grade           `json:"recent_grades"`
-	Announcements   []Announcement    `json:"announcements"`
+type VerifyFeePaymentRequest struct {
+	Status string `json:"status"`
+}
+
+type Semester struct {
+	ID       int                `json:"id"`
+	Year     int                `json:"year"`
+	Term     int                `json:"term"`
+	Name     string             `json:"name"`
+	IsActive bool               `json:"is_active"`
+	Courses  []CurriculumCourse `json:"courses,omitempty"`
+}
+
+type CurriculumCourse struct {
+	ID            int     `json:"id"`
+	SemesterID    int     `json:"semester_id"`
+	Code          string  `json:"course_code"`
+	Title         string  `json:"title"`
+	TheoryHours   int     `json:"theory_hours"`
+	LabHours      int     `json:"lab_hours"`
+	Credits       float64 `json:"credits"`
+	Prerequisite  string  `json:"prerequisite"`
+	IsOption      bool    `json:"is_option"`
+	AcademicGroup string  `json:"academic_group"`
+}
+
+type SaveCurriculumCourseRequest struct {
+	SemesterID    int     `json:"semester_id"`
+	Code          string  `json:"course_code"`
+	Title         string  `json:"title"`
+	TheoryHours   int     `json:"theory_hours"`
+	LabHours      int     `json:"lab_hours"`
+	Credits       float64 `json:"credits"`
+	Prerequisite  string  `json:"prerequisite"`
+	IsOption      bool    `json:"is_option"`
+	AcademicGroup string  `json:"academic_group"`
 }

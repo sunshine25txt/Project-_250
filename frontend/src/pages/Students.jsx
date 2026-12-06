@@ -1,399 +1,269 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { getUsersApi, createUserApi, deleteUserApi } from '../api/users';
-import { getStudentAttendanceApi } from '../api/attendance';
-import { getGradesApi } from '../api/grades';
-import { Modal } from '../components/Modal';
-import { Badge } from '../components/Badge';
-import { 
-  Users, 
-  UserPlus, 
-  Search, 
-  Trash2, 
-  Eye, 
-  Mail, 
-  Phone, 
-  Award, 
-  CalendarCheck,
-  Loader2 
-} from 'lucide-react';
+import { Modal } from '../components/UI';
+import { createUserApi, deleteUserApi, getClassesApi, getGradesApi, getStudentAttendanceApi, getUsersApi, updateUserApi } from '../api';
+import { academicGroups, getAcademicPeriods, getClassSubjects, getStudentEnrollments, localDate, requestError } from '../api/academic';
 
-export const Students = () => {
-  const { isAdmin, isTeacher } = useAuth();
-  const [students, setStudents] = useState([]);
+const input = 'w-full rounded-lg border border-slate-300 bg-white p-2 text-sm';
+const primary = 'rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50';
+const secondary = 'rounded-lg border border-slate-300 px-3 py-2 text-sm';
+const initial = {
+  name: '', email: '', phone: '', password: '', date_of_birth: '', gender: '', father_name: '',
+  mother_name: '', guardian_phone: '', address: '', class_id: '', academic_group: 'General',
+  roll_number: '', optional_subject: '',
+};
+
+const fields = [
+  ['name', 'Full name', 'text', true],
+  ['email', 'Email address', 'email', true],
+  ['phone', 'Student phone', 'tel'],
+  ['date_of_birth', 'Date of birth', 'date'],
+  ['gender', 'Gender'],
+  ['father_name', 'Father’s name'],
+  ['mother_name', 'Mother’s name'],
+  ['guardian_phone', 'Guardian phone', 'tel'],
+  ['address', 'Home address'],
+];
+
+export function Students({ selection }) {
+  const { isAdmin } = useAuth();
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [classFilter, setClassFilter] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
+  const [dialog, setDialog] = useState(null);
+  const [details, setDetails] = useState(null);
+  const [archive, setArchive] = useState(null);
+  const [busy, setBusy] = useState(false);
 
-  // Add Student Modal
-  const [addModalOpen, setAddModalOpen] = useState(false);
-  const [addError, setAddError] = useState('');
-  const [addLoading, setAddLoading] = useState(false);
-  const [newStudent, setNewStudent] = useState({
-    name: '',
-    email: '',
-    password: '',
-    phone: '',
-  });
-
-  // Student Profile Detail Modal
-  const [detailModalOpen, setDetailModalOpen] = useState(false);
-  const [selectedStudent, setSelectedStudent] = useState(null);
-  const [studentGrades, setStudentGrades] = useState([]);
-  const [studentAttendance, setStudentAttendance] = useState([]);
-  const [detailLoading, setDetailLoading] = useState(false);
-
-  const fetchStudents = async () => {
-    try {
-      const data = await getUsersApi('student');
-      setStudents(data);
-    } catch (err) {
-      console.error('Failed to fetch students:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  async function load() {
+    const [students, classes, periods] = await Promise.all([
+      getUsersApi('student', isAdmin ? { include_archived: true } : {}), isAdmin ? getClassesApi() : [], isAdmin ? getAcademicPeriods() : [],
+    ]);
+    const active = new Set(periods.filter((period) => period.status === 'active').map((period) => period.id));
+    setData({ students, classes: classes.filter((item) => active.has(item.academic_period_id)) });
+  }
 
   useEffect(() => {
-    fetchStudents();
-  }, []);
+    load().catch((err) => setError(requestError(err, 'Unable to load the student directory.')));
+  }, [isAdmin]);
 
-  const handleAddStudent = async (e) => {
-    e.preventDefault();
-    setAddError('');
-    if (!newStudent.name.trim() || !newStudent.email.trim() || !newStudent.password) {
-      setAddError('Full name, email, and password are required');
+  useEffect(() => {
+    if (selection?.kind === 'student') {
+      setSearch('');
+      setClassFilter('');
+    }
+  }, [selection]);
+
+  function openEditor(student) {
+    if (!student) {
+      setDialog({ form: { ...initial } });
       return;
     }
-    if (newStudent.password.length < 4) {
-      setAddError('Password must be at least 4 characters long');
-      return;
-    }
-    setAddLoading(true);
+    setDialog({
+      id: student.id, student,
+      form: Object.fromEntries(Object.keys(initial).map((key) => [key, student[key] ?? initial[key]])),
+    });
+  }
+
+  async function archiveStudent() {
+    setBusy(true);
+    setError('');
     try {
-      await createUserApi({
-        ...newStudent,
-        name: newStudent.name.trim(),
-        email: newStudent.email.trim().toLowerCase(),
-        phone: newStudent.phone.trim(),
-        role: 'student',
-      });
-      setNewStudent({ name: '', email: '', password: '', phone: '' });
-      setAddModalOpen(false);
-      await fetchStudents();
+      await deleteUserApi(archive.id);
+      setArchive(null);
+      await load();
     } catch (err) {
-      setAddError(err.response?.data?.error || 'Failed to add student');
+      setError(requestError(err, 'Unable to archive this student.'));
     } finally {
-      setAddLoading(false);
+      setBusy(false);
     }
-  };
+  }
 
-  const handleDeleteStudent = async (id) => {
-    if (!window.confirm('Are you sure you want to delete this student?')) return;
-    try {
-      await deleteUserApi(id);
-      await fetchStudents();
-    } catch (err) {
-      alert(err.response?.data?.error || 'Failed to delete student');
-    }
-  };
-
-  const handleViewStudent = async (student) => {
-    setSelectedStudent(student);
-    setDetailLoading(true);
-    setDetailModalOpen(true);
-    try {
-      const [grades, attendance] = await Promise.all([
-        getGradesApi({ student_id: student.id }),
-        getStudentAttendanceApi(student.id),
-      ]);
-      setStudentGrades(grades);
-      setStudentAttendance(attendance);
-    } catch (err) {
-      console.error('Failed to load student details:', err);
-    } finally {
-      setDetailLoading(false);
-    }
-  };
-
-  const filteredStudents = students.filter(
-    (s) =>
-      s.name.toLowerCase().includes(search.toLowerCase()) ||
-      s.email.toLowerCase().includes(search.toLowerCase())
+  const query = search.trim().toLowerCase();
+  const rows = (data?.students ?? []).filter((student) =>
+    Boolean(student.archived_at) === showArchived &&
+    (!classFilter || String(student.class_id) === classFilter) &&
+    [student.name, student.email, student.roll_number].some((value) => value?.toLowerCase().includes(query))
   );
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Student Directory</h2>
-          <p className="text-sm text-slate-500">Track and manage student records, performance, and attendance</p>
-        </div>
-
-        {(isAdmin || isTeacher) && (
-          <button
-            onClick={() => {
-              setAddError('');
-              setAddModalOpen(true);
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-brand-600 text-white font-semibold text-sm hover:bg-brand-500 shadow-md shadow-brand-600/20 transition-all"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>Add Student</span>
-          </button>
-        )}
+    <section className="space-y-5">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-2xl font-bold text-slate-900">Students</h2>
+        {isAdmin && <button className={primary} onClick={() => openEditor()}>Add student</button>}
+      </header>
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      <div className="grid max-w-2xl gap-3 sm:grid-cols-2">
+        <input aria-label="Search students" className={input} placeholder="Search by name, email or roll number" value={search} onChange={(event) => setSearch(event.target.value)} />
+        {isAdmin && <select aria-label="Filter by class" className={input} value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>
+          <option value="">All classes</option>
+          {data?.classes.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.section}</option>)}
+        </select>}
+        {isAdmin && <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={showArchived} onChange={(event) => { setShowArchived(event.target.checked); setClassFilter(''); }} /> Show archived students
+        </label>}
       </div>
-
-      {/* Search Bar */}
-      <div className="relative max-w-md">
-        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-        <input
-          type="text"
-          placeholder="Search students by name or email..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200/80 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition-all shadow-sm"
-        />
-      </div>
-
-      {/* Table Container */}
-      <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
-        {loading ? (
-          <div className="flex items-center justify-center py-12">
-            <Loader2 className="w-8 h-8 animate-spin text-brand-600" />
-          </div>
-        ) : filteredStudents.length === 0 ? (
-          <div className="text-center py-12">
-            <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-            <p className="text-slate-500 text-sm">No students found</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-100 bg-slate-50/50 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  <th className="py-4 px-6">Student</th>
-                  <th className="py-4 px-6">Email</th>
-                  <th className="py-4 px-6">Phone</th>
-                  <th className="py-4 px-6 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredStudents.map((st) => (
-                  <tr key={st.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-4 px-6">
-                      <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-sm">
-                          {st.name[0]}
-                        </div>
-                        <div>
-                          <p className="font-semibold text-slate-900">{st.name}</p>
-                          <p className="text-xs text-slate-400">ID: #{st.id}</p>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="py-4 px-6 text-slate-600">
-                      <div className="flex items-center gap-1.5">
-                        <Mail className="w-3.5 h-3.5 text-slate-400" />
-                        <span>{st.email}</span>
-                      </div>
-                    </td>
-                    <td className="py-4 px-6 text-slate-600">
-                      {st.phone ? (
-                        <div className="flex items-center gap-1.5">
-                          <Phone className="w-3.5 h-3.5 text-slate-400" />
-                          <span>{st.phone}</span>
-                        </div>
-                      ) : (
-                        <span className="text-slate-400 text-xs">—</span>
-                      )}
-                    </td>
-                    <td className="py-4 px-6 text-right">
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          onClick={() => handleViewStudent(st)}
-                          className="p-1.5 text-slate-500 hover:text-brand-600 hover:bg-brand-50 rounded-lg transition-colors"
-                          title="View Records"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-                        {isAdmin && (
-                          <button
-                            onClick={() => handleDeleteStudent(st.id)}
-                            className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                            title="Delete Student"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* Add Student Modal */}
-      <Modal
-        isOpen={addModalOpen}
-        onClose={() => setAddModalOpen(false)}
-        title="Add New Student"
-      >
-        <form onSubmit={handleAddStudent} className="space-y-4">
-          {addError && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 text-xs">
-              {addError}
-            </div>
-          )}
-
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
-              Full Name *
-            </label>
-            <input
-              type="text"
-              required
-              placeholder="e.g. Liam Wilson"
-              value={newStudent.name}
-              onChange={(e) => setNewStudent({ ...newStudent, name: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-brand-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
-              Email Address *
-            </label>
-            <input
-              type="email"
-              required
-              placeholder="e.g. liam.wilson@school.com"
-              value={newStudent.email}
-              onChange={(e) => setNewStudent({ ...newStudent, email: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-brand-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
-              Password * (min 8 characters)
-            </label>
-            <input
-              type="password"
-              required
-              placeholder="••••••••"
-              value={newStudent.password}
-              onChange={(e) => setNewStudent({ ...newStudent, password: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-brand-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
-              Phone Number (Optional)
-            </label>
-            <input
-              type="text"
-              placeholder="+1 (555) 000-0000"
-              value={newStudent.phone}
-              onChange={(e) => setNewStudent({ ...newStudent, phone: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-brand-500 focus:outline-none"
-            />
-          </div>
-
-          <div className="pt-3 flex justify-end gap-3">
-            <button
-              type="button"
-              onClick={() => setAddModalOpen(false)}
-              className="px-4 py-2 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={addLoading}
-              className="px-5 py-2 rounded-xl text-sm font-semibold bg-brand-600 text-white hover:bg-brand-500 shadow-sm disabled:opacity-50 flex items-center gap-2"
-            >
-              {addLoading && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>{addLoading ? 'Saving...' : 'Save Student'}</span>
-            </button>
-          </div>
-        </form>
+      {!data && !error && <p role="status" className="text-sm text-slate-500">Loading students…</p>}
+      {data && <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <table className="w-full text-left text-sm">
+          <thead className="border-b bg-slate-50 text-slate-600"><tr>
+            <th className="p-3">Student</th>
+            {isAdmin && <><th className="p-3">Class</th><th className="p-3">Roll</th><th className="p-3">Actions</th></>}
+          </tr></thead>
+          <tbody>
+            {rows.map((student) => <tr key={student.id} className={'border-b last:border-0 ' + (selection?.kind === 'student' && selection.id === student.id ? 'bg-brand-50' : '')}>
+              <td className="p-3 font-medium">{student.name}{isAdmin && <span className="block text-xs font-normal text-slate-500">{student.email}</span>}</td>
+              {isAdmin && <>
+                <td className="p-3">{student.semester_name || 'Unassigned'}</td>
+                <td className="p-3">{student.roll_number || '—'}</td>
+                <td className="space-x-3 whitespace-nowrap p-3">
+                  <button className="text-brand-700" onClick={() => setDetails(student)}>History</button>
+                  {!student.archived_at && <>
+                    <button className="text-brand-700" onClick={() => openEditor(student)}>Edit</button>
+                    <button className="text-red-700" onClick={() => setArchive(student)}>Archive</button>
+                  </>}
+                </td>
+              </>}
+            </tr>)}
+            {!rows.length && <tr><td className="p-6 text-slate-500" colSpan={isAdmin ? 4 : 1}>No students match the current view.</td></tr>}
+          </tbody>
+        </table>
+      </div>}
+      {dialog && <StudentEditor dialog={dialog} classes={data?.classes ?? []} onClose={() => setDialog(null)} onSaved={() => {
+        setDialog(null);
+        load().catch((err) => setError(requestError(err, 'Unable to refresh the student directory.')));
+      }} />}
+      {details && <StudentHistory student={details} onClose={() => setDetails(null)} />}
+      <Modal isOpen={Boolean(archive)} title="Archive student" onClose={() => { if (!busy) setArchive(null); }}>
+        <p className="mb-4 text-sm text-slate-700">{archive?.name} will lose account access. Enrollment, attendance, marks and invoice history will be retained.</p>
+        {error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>}
+        <button className={secondary} onClick={() => setArchive(null)} disabled={busy}>Cancel</button>
+        <button className="ml-3 rounded-lg bg-red-700 px-4 py-2 text-sm text-white disabled:opacity-50" onClick={archiveStudent} disabled={busy}>{busy ? 'Archiving…' : 'Archive student'}</button>
       </Modal>
-
-      {/* Student Academic & Attendance Detail Modal */}
-      <Modal
-        isOpen={detailModalOpen}
-        onClose={() => setDetailModalOpen(false)}
-        title={selectedStudent ? `${selectedStudent.name}'s Profile` : 'Student Details'}
-        maxWidth="max-w-2xl"
-      >
-        {detailLoading ? (
-          <div className="flex justify-center py-8">
-            <Loader2 className="w-8 h-8 animate-spin text-brand-600" />
-          </div>
-        ) : (
-          <div className="space-y-6">
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between">
-              <div>
-                <h4 className="font-bold text-slate-800 text-base">{selectedStudent?.name}</h4>
-                <p className="text-xs text-slate-500">{selectedStudent?.email}</p>
-              </div>
-              <Badge variant="student">Student</Badge>
-            </div>
-
-            {/* Grades Overview */}
-            <div>
-              <h5 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2 flex items-center gap-1.5">
-                <Award className="w-4 h-4 text-brand-500" />
-                <span>Recorded Grades</span>
-              </h5>
-              {studentGrades.length === 0 ? (
-                <p className="text-xs text-slate-400 py-3">No grades recorded yet.</p>
-              ) : (
-                <div className="border border-slate-100 rounded-xl overflow-hidden divide-y divide-slate-100">
-                  {studentGrades.map((g) => (
-                    <div key={g.id} className="p-3 flex items-center justify-between text-xs">
-                      <div>
-                        <p className="font-semibold text-slate-800">{g.assignment_name}</p>
-                        <p className="text-slate-400">{g.class_name}</p>
-                      </div>
-                      <span className="font-bold text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-lg">
-                        {g.score} / {g.max_score}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Attendance Overview */}
-            <div>
-              <h5 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2 flex items-center gap-1.5">
-                <CalendarCheck className="w-4 h-4 text-emerald-500" />
-                <span>Recent Attendance</span>
-              </h5>
-              {studentAttendance.length === 0 ? (
-                <p className="text-xs text-slate-400 py-3">No attendance records found.</p>
-              ) : (
-                <div className="border border-slate-100 rounded-xl overflow-hidden divide-y divide-slate-100 max-h-48 overflow-y-auto">
-                  {studentAttendance.slice(0, 8).map((a) => (
-                    <div key={a.id} className="p-2.5 flex items-center justify-between text-xs">
-                      <div>
-                        <span className="font-medium text-slate-700">{a.date}</span>
-                        {a.remarks && <span className="text-slate-400 ml-2">({a.remarks})</span>}
-                      </div>
-                      <Badge variant={a.status}>{a.status}</Badge>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </Modal>
-    </div>
+    </section>
   );
-};
+}
+
+function StudentEditor({ dialog, classes, onClose, onSaved }) {
+  const [form, setForm] = useState(dialog.form);
+  const [subjectList, setSubjectList] = useState(null);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const set = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
+
+  useEffect(() => {
+    if (!form.class_id) return;
+    const ctl = new AbortController();
+    getClassSubjects(form.class_id, ctl.signal).then((rows) => setSubjectList({ id: form.class_id, rows }))
+      .catch((err) => { if (!ctl.signal.aborted) setError(requestError(err, 'Unable to load optional subjects.')); });
+    return () => ctl.abort();
+  }, [form.class_id]);
+
+  const subjects = subjectList?.id === form.class_id ? subjectList.rows.filter((subject) =>
+    subject.is_option && ['General', form.academic_group].includes(subject.academic_group)
+  ) : [];
+  const hasStoredSubject = form.optional_subject && !subjects.some((item) =>
+    [item.course_code, item.title].includes(form.optional_subject)
+  );
+  const klass = classes.find((item) => String(item.id) === String(form.class_id));
+
+  async function save(event) {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
+    try {
+      if (!dialog.id) {
+        await createUserApi({ ...form, class_id: Number(form.class_id), role: 'student', section: klass?.section });
+      } else {
+        const changed = Object.fromEntries(Object.entries(form).filter(([key, value]) =>
+          key !== 'password' && key !== 'class_id' && value !== dialog.form[key]
+        ));
+        if (String(form.class_id) !== String(dialog.form.class_id)) changed.class_id = Number(form.class_id);
+        if (Object.keys(changed).length) await updateUserApi(dialog.id, changed);
+      }
+      onSaved();
+    } catch (err) {
+      setError(requestError(err, 'Unable to save the student.'));
+      setSaving(false);
+    }
+  }
+
+  return <Modal isOpen onClose={() => { if (!saving) onClose(); }} title={dialog.id ? 'Edit student' : 'Add student'} maxWidth="max-w-2xl">
+    <form className="space-y-4" onSubmit={save}>
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      <div className="grid gap-3 sm:grid-cols-2">
+        {fields.map(([key, label, type = 'text', required]) => <label className="space-y-1 text-sm" key={key}>
+          <span>{label}</span><input className={input} required={required} max={type === 'date' ? localDate() : undefined} type={type} value={form[key]} onChange={(event) => set(key, event.target.value)} />
+        </label>)}
+        {!dialog.id && <label className="space-y-1 text-sm"><span>Initial password (at least 12 characters)</span>
+          <input className={input} type="password" minLength={12} required autoComplete="new-password" value={form.password} onChange={(event) => set('password', event.target.value)} />
+        </label>}
+        <label className="space-y-1 text-sm"><span>Class and section</span>
+          <select className={input} required={!dialog.id} value={form.class_id} onChange={(event) =>
+            setForm((prev) => ({ ...prev, class_id: event.target.value, optional_subject: '' }))
+          }>
+            {!form.class_id && <option value="">Select a class</option>}
+            {form.class_id && !klass && <option value={form.class_id}>Current class</option>}
+            {classes.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.section}</option>)}
+          </select>
+        </label>
+        <label className="space-y-1 text-sm"><span>Group</span>
+          <select className={input} value={form.academic_group} onChange={(event) =>
+            setForm((prev) => ({ ...prev, academic_group: event.target.value, optional_subject: '' }))
+          }>
+            {form.academic_group && !academicGroups.includes(form.academic_group) && <option>{form.academic_group}</option>}
+            {academicGroups.map((group) => <option key={group}>{group}</option>)}
+          </select>
+        </label>
+        <label className="space-y-1 text-sm"><span>Roll number</span>
+          <input className={input} value={form.roll_number} maxLength={30} onChange={(event) => set('roll_number', event.target.value)} />
+        </label>
+        <label className="space-y-1 text-sm"><span>Optional subject</span>
+          <select className={input} value={form.optional_subject} onChange={(event) => set('optional_subject', event.target.value)}>
+            <option value="">None</option>
+            {hasStoredSubject && <option>{form.optional_subject}</option>}
+            {subjects.map((item) => <option key={item.id} value={form.optional_subject === item.title ? item.title : item.course_code}>{item.title}</option>)}
+          </select>
+        </label>
+      </div>
+      {!classes.length && !dialog.id && <p className="text-sm text-slate-600">Create a class in the active semester before adding students.</p>}
+      <button className={primary} disabled={saving || !dialog.id && !classes.length}>{saving ? 'Saving…' : 'Save student'}</button>
+    </form>
+  </Modal>;
+}
+
+function StudentHistory({ student, onClose }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const ctl = new AbortController();
+    Promise.all([getStudentEnrollments(student.id, ctl.signal), getStudentAttendanceApi(student.id), getGradesApi({ student_id: student.id })])
+      .then(([enrollments, attendance, grades]) => { if (!ctl.signal.aborted) setData({ enrollments, attendance, grades }); })
+      .catch((err) => { if (!ctl.signal.aborted) setError(requestError(err, 'Unable to load student history.')); });
+    return () => ctl.abort();
+  }, [student.id]);
+  return <Modal isOpen title={student.name} onClose={onClose} maxWidth="max-w-2xl">
+    {error && <p role="alert" className="text-red-700">{error}</p>}
+    {!data && !error && <p role="status">Loading student history…</p>}
+    {data && <div className="space-y-4 text-sm">
+      <section>
+        <h4 className="mb-2 font-semibold">Enrollments</h4>
+        {data.enrollments.length ? <ul className="space-y-2">{data.enrollments.map((row) => <li key={row.id}>
+          {row.class_name}{row.period && ` · ${row.period}`} · {row.starts_on}{row.ends_on ? ` through the day before ${row.ends_on}` : ' onward'}
+        </li>)}</ul> : <p className="text-slate-500">No enrollment history.</p>}
+      </section>
+      <section>
+        <h4 className="mb-2 font-semibold">Recent attendance</h4>
+        {data.attendance.length ? <ul className="space-y-2">{data.attendance.slice(0, 10).map((row) => <li key={row.id}>{row.date} · {row.status}</li>)}</ul> : <p className="text-slate-500">No attendance recorded.</p>}
+      </section>
+      <section>
+        <h4 className="mb-2 font-semibold">Recent results</h4>
+        {data.grades.length ? <ul className="space-y-2">{data.grades.slice(0, 10).map((row) => <li key={`${row.exam_id ?? 'legacy'}-${row.id}`}>
+          {row.subject_name || row.assignment_name} · {row.score} / {row.max_score}
+        </li>)}</ul> : <p className="text-slate-500">No marks recorded.</p>}
+      </section>
+    </div>}
+  </Modal>;
+}

@@ -3,139 +3,204 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"school-management-backend/internal/middleware"
 	"school-management-backend/internal/models"
-	"school-management-backend/internal/service"
+	"school-management-backend/internal/repository"
 )
 
 type ClassHandler struct {
-	classService *service.ClassService
+	classes    *repository.ClassRepository
+	curriculum *repository.CurriculumRepository
+	academic   *repository.AcademicRepository
 }
 
-func NewClassHandler(classService *service.ClassService) *ClassHandler {
-	return &ClassHandler{classService: classService}
+func NewClassHandler(classes *repository.ClassRepository, curriculum *repository.CurriculumRepository, academic *repository.AcademicRepository) *ClassHandler {
+	return &ClassHandler{classes: classes, curriculum: curriculum, academic: academic}
 }
 
-func (h *ClassHandler) ListClasses(w http.ResponseWriter, r *http.Request) {
-	claims, _ := middleware.GetUserFromContext(r.Context())
+func (h *ClassHandler) RegisterRoutes(r chi.Router) {
+	r.Get("/classes", h.list)
+	r.Get("/classes/{id}", h.detail)
+	r.Get("/classes/{id}/subjects", h.subjects)
+	r.Group(func(admin chi.Router) {
+		admin.Use(middleware.RequireRoles(models.RoleAdmin))
+		admin.Post("/classes", h.save)
+		admin.Put("/classes/{id}", h.save)
+		admin.Put("/classes/{id}/teacher", h.assignTeacher)
+		admin.Delete("/classes/{id}", h.archive)
+		admin.Post("/classes/{id}/enroll", h.enroll)
+		admin.Delete("/classes/{id}/students/{studentId}", h.endEnrollment)
+		admin.Put("/classes/{id}/subjects", h.setSubjects)
+		admin.Get("/classes/{id}/promotion-candidates", h.promotionCandidates)
+	})
+}
 
-	var teacherID *int
-	var studentID *int
-
-	// Optional query params or role scoping
-	if r.URL.Query().Get("my_classes") == "true" && claims != nil {
-		if claims.Role == models.RoleTeacher {
-			teacherID = &claims.UserID
-		} else if claims.Role == models.RoleStudent {
-			studentID = &claims.UserID
-		}
-	} else if tidStr := r.URL.Query().Get("teacher_id"); tidStr != "" {
-		if tid, err := strconv.Atoi(tidStr); err == nil {
-			teacherID = &tid
-		}
-	}
-
-	classes, err := h.classService.ListClasses(r.Context(), teacherID, studentID)
+func (h *ClassHandler) promotionCandidates(w http.ResponseWriter, r *http.Request) {
+	id, err := userRouteID(r)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, err.Error())
+		writeRepositoryError(w, r, err)
 		return
 	}
-
-	WriteJSON(w, http.StatusOK, classes)
+	rows, err := h.academic.PromotionCandidates(r.Context(), id)
+	reply(w, r, http.StatusOK, rows, err)
 }
 
-func (h *ClassHandler) GetClass(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid class id")
-		return
-	}
-
-	classDetail, err := h.classService.GetClassDetails(r.Context(), id)
-	if err != nil {
-		WriteError(w, http.StatusNotFound, err.Error())
-		return
-	}
-
-	WriteJSON(w, http.StatusOK, classDetail)
+func (h *ClassHandler) list(w http.ResponseWriter, r *http.Request) {
+	u, _ := middleware.GetUserFromContext(r.Context())
+	rows, err := h.classes.List(r.Context(), u.Role, u.UserID, r.URL.Query().Get("include_archived") == "true")
+	reply(w, r, http.StatusOK, rows, err)
 }
 
-func (h *ClassHandler) CreateClass(w http.ResponseWriter, r *http.Request) {
+func (h *ClassHandler) detail(w http.ResponseWriter, r *http.Request) {
+	id, err := userRouteID(r)
+	if err != nil {
+		writeRepositoryError(w, r, err)
+		return
+	}
+	u, _ := middleware.GetUserFromContext(r.Context())
+	class, err := h.classes.Get(r.Context(), id, u.Role, u.UserID)
+	if err != nil {
+		writeRepositoryError(w, r, err)
+		return
+	}
+	detail := models.ClassDetail{Class: class, Students: []models.UserResponse{}}
+	if u.Role != models.RoleStudent {
+		detail.Students, err = h.classes.Students(r.Context(), id, u.Role, u.UserID)
+	}
+	reply(w, r, http.StatusOK, detail, err)
+}
+
+func (h *ClassHandler) save(w http.ResponseWriter, r *http.Request) {
 	var req models.CreateClassRequest
 	if err := DecodeJSON(r, &req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid request body")
+		WriteError(w, http.StatusBadRequest, "invalid class details")
 		return
 	}
-
-	class, err := h.classService.CreateClass(r.Context(), req)
+	req.Name = strings.TrimSpace(req.Name)
+	req.Section = strings.TrimSpace(req.Section)
+	req.Room = strings.TrimSpace(req.Room)
+	req.Schedule = strings.TrimSpace(req.Schedule)
+	if req.Name == "" || req.Section == "" || utf8.RuneCountInString(req.Name) > 100 || utf8.RuneCountInString(req.Section) > 50 ||
+		utf8.RuneCountInString(req.Room) > 50 || utf8.RuneCountInString(req.Schedule) > 100 {
+		WriteError(w, http.StatusBadRequest, "enter a valid class name, section, room and schedule")
+		return
+	}
+	status := http.StatusCreated
+	var id int
+	if r.Method == http.MethodPut {
+		status = http.StatusOK
+		var err error
+		id, err = userRouteID(r)
+		if err != nil {
+			writeRepositoryError(w, r, err)
+			return
+		}
+	}
+	u, _ := middleware.GetUserFromContext(r.Context())
+	id, err := h.classes.Save(r.Context(), u.UserID, id, req)
 	if err != nil {
-		WriteError(w, http.StatusBadRequest, err.Error())
+		writeRepositoryError(w, r, err)
 		return
 	}
-
-	WriteJSON(w, http.StatusCreated, class)
+	class, err := h.classes.Get(r.Context(), id, u.Role, u.UserID)
+	reply(w, r, status, class, err)
 }
 
-func (h *ClassHandler) DeleteClass(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := strconv.Atoi(idStr)
+func (h *ClassHandler) assignTeacher(w http.ResponseWriter, r *http.Request) {
+	id, err := userRouteID(r)
 	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid class id")
+		writeRepositoryError(w, r, err)
 		return
 	}
-
-	if err := h.classService.DeleteClass(r.Context(), id); err != nil {
-		WriteError(w, http.StatusInternalServerError, err.Error())
-		return
+	var req struct {
+		TeacherID *int `json:"teacher_id"`
 	}
-
-	WriteJSON(w, http.StatusOK, map[string]string{"message": "class deleted successfully"})
-}
-
-func (h *ClassHandler) EnrollStudent(w http.ResponseWriter, r *http.Request) {
-	classIDStr := chi.URLParam(r, "id")
-	classID, err := strconv.Atoi(classIDStr)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid class id")
-		return
-	}
-
-	var req models.EnrollRequest
 	if err := DecodeJSON(r, &req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid request body")
+		WriteError(w, http.StatusBadRequest, "invalid faculty member")
 		return
 	}
-
-	if err := h.classService.EnrollStudent(r.Context(), classID, req.StudentID); err != nil {
-		WriteError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	WriteJSON(w, http.StatusOK, map[string]string{"message": "student enrolled successfully"})
+	u, _ := middleware.GetUserFromContext(r.Context())
+	err = h.classes.AssignTeacher(r.Context(), u.UserID, id, req.TeacherID)
+	reply(w, r, http.StatusNoContent, nil, err)
 }
 
-func (h *ClassHandler) RemoveStudent(w http.ResponseWriter, r *http.Request) {
-	classIDStr := chi.URLParam(r, "id")
-	classID, err := strconv.Atoi(classIDStr)
+func (h *ClassHandler) archive(w http.ResponseWriter, r *http.Request) {
+	id, err := userRouteID(r)
 	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid class id")
+		writeRepositoryError(w, r, err)
 		return
 	}
+	u, _ := middleware.GetUserFromContext(r.Context())
+	reply(w, r, http.StatusNoContent, nil, h.classes.Archive(r.Context(), u.UserID, id))
+}
 
-	studentIDStr := chi.URLParam(r, "studentId")
-	studentID, err := strconv.Atoi(studentIDStr)
+func (h *ClassHandler) enroll(w http.ResponseWriter, r *http.Request) {
+	id, err := userRouteID(r)
 	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid student id")
+		writeRepositoryError(w, r, err)
 		return
 	}
-
-	if err := h.classService.RemoveStudent(r.Context(), classID, studentID); err != nil {
-		WriteError(w, http.StatusInternalServerError, err.Error())
+	var req models.EnrollRequest
+	if err := DecodeJSON(r, &req); err != nil || req.StudentID <= 0 {
+		WriteError(w, http.StatusBadRequest, "invalid student ID")
 		return
 	}
+	u, _ := middleware.GetUserFromContext(r.Context())
+	err = h.academic.MoveStudents(r.Context(), u.UserID, models.MoveStudentsRequest{ClassID: id, StudentIDs: []int{req.StudentID}})
+	reply(w, r, http.StatusNoContent, nil, err)
+}
 
-	WriteJSON(w, http.StatusOK, map[string]string{"message": "student removed from class"})
+func (h *ClassHandler) endEnrollment(w http.ResponseWriter, r *http.Request) {
+	id, err := userRouteID(r)
+	if err != nil {
+		writeRepositoryError(w, r, err)
+		return
+	}
+	student, err := strconv.Atoi(chi.URLParam(r, "studentId"))
+	if err != nil || student <= 0 {
+		WriteError(w, http.StatusBadRequest, "invalid student ID")
+		return
+	}
+	u, _ := middleware.GetUserFromContext(r.Context())
+	reply(w, r, http.StatusNoContent, nil, h.classes.EndEnrollment(r.Context(), u.UserID, id, student))
+}
+
+func (h *ClassHandler) subjects(w http.ResponseWriter, r *http.Request) {
+	id, err := userRouteID(r)
+	if err != nil {
+		writeRepositoryError(w, r, err)
+		return
+	}
+	u, _ := middleware.GetUserFromContext(r.Context())
+	if _, err = h.classes.Get(r.Context(), id, u.Role, u.UserID); err != nil {
+		writeRepositoryError(w, r, err)
+		return
+	}
+	var student int
+	if u.Role == models.RoleStudent {
+		student = u.UserID
+	}
+	rows, err := h.curriculum.ListCourses(r.Context(), 0, id, student)
+	reply(w, r, http.StatusOK, rows, err)
+}
+
+func (h *ClassHandler) setSubjects(w http.ResponseWriter, r *http.Request) {
+	id, err := userRouteID(r)
+	if err != nil {
+		writeRepositoryError(w, r, err)
+		return
+	}
+	var req struct {
+		IDs []int `json:"subject_ids"`
+	}
+	if err := DecodeJSON(r, &req); err != nil || req.IDs == nil || len(req.IDs) > 200 {
+		WriteError(w, http.StatusBadRequest, "invalid subject selections")
+		return
+	}
+	u, _ := middleware.GetUserFromContext(r.Context())
+	reply(w, r, http.StatusNoContent, nil, h.classes.SetSubjects(r.Context(), u.UserID, id, req.IDs))
 }

@@ -1,131 +1,96 @@
 package handler
 
 import (
-	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"school-management-backend/internal/middleware"
 	"school-management-backend/internal/models"
+	"school-management-backend/internal/repository"
 	"school-management-backend/internal/service"
 )
 
-type UserHandler struct {
-	userService *service.UserService
-}
+type UserHandler struct{ userService *service.UserService }
 
 func NewUserHandler(userService *service.UserService) *UserHandler {
 	return &UserHandler{userService: userService}
 }
 
 func (h *UserHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
+	user, _ := middleware.GetUserFromContext(r.Context())
+	var teacherID int
 	role := r.URL.Query().Get("role")
-	users, err := h.userService.ListUsers(r.Context(), role)
-	if err != nil {
-		WriteError(w, http.StatusInternalServerError, err.Error())
+	if user.Role == models.RoleTeacher {
+		teacherID = user.UserID
+		role = models.RoleStudent
+	}
+	if role != "" && role != models.RoleAdmin && role != models.RoleTeacher && role != models.RoleStudent {
+		writeRepositoryError(w, r, repository.ValidationError("invalid directory role"))
 		return
 	}
-
-	WriteJSON(w, http.StatusOK, users)
+	includeArchived := user.Role == models.RoleAdmin && r.URL.Query().Get("include_archived") == "true"
+	rows, err := h.userService.ListUsers(r.Context(), role, teacherID, includeArchived)
+	reply(w, r, http.StatusOK, rows, err)
 }
 
 func (h *UserHandler) GetUser(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := strconv.Atoi(idStr)
+	id, err := userRouteID(r)
 	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid user id")
+		writeRepositoryError(w, r, err)
 		return
 	}
-
-	user, err := h.userService.GetUserByID(r.Context(), id)
-	if err != nil {
-		WriteError(w, http.StatusNotFound, err.Error())
+	user, _ := middleware.GetUserFromContext(r.Context())
+	if user.Role != models.RoleAdmin && user.UserID != id {
+		writeRepositoryError(w, r, repository.ErrForbidden)
 		return
 	}
-
-	WriteJSON(w, http.StatusOK, user)
+	account, err := h.userService.GetUserByID(r.Context(), id)
+	reply(w, r, http.StatusOK, account, err)
 }
 
 func (h *UserHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
-	claims, _ := middleware.GetUserFromContext(r.Context())
+	user, _ := middleware.GetUserFromContext(r.Context())
 	var req models.CreateUserRequest
 	if err := DecodeJSON(r, &req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid request body")
+		WriteError(w, http.StatusBadRequest, "invalid account details")
 		return
 	}
+	account, err := h.userService.CreateUser(r.Context(), user.UserID, req)
+	reply(w, r, http.StatusCreated, account, err)
+}
 
-	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
-	req.Name = strings.TrimSpace(req.Name)
-	req.Password = strings.TrimSpace(req.Password)
-	req.Role = strings.TrimSpace(strings.ToLower(req.Role))
-	req.Phone = strings.TrimSpace(req.Phone)
-
-	if req.Name == "" {
-		WriteError(w, http.StatusBadRequest, "Full name is required")
-		return
-	}
-	if req.Email == "" {
-		WriteError(w, http.StatusBadRequest, "Email address is required")
-		return
-	}
-	if req.Password == "" {
-		WriteError(w, http.StatusBadRequest, "Password is required")
-		return
-	}
-	if len(req.Password) < 8 {
-		WriteError(w, http.StatusBadRequest, "Password must be at least 8 characters long")
-		return
-	}
-
-	// Teachers can only create students
-	if claims != nil && claims.Role == models.RoleTeacher {
-		if req.Role != "" && req.Role != models.RoleStudent {
-			WriteError(w, http.StatusForbidden, "faculty members can only add students")
-			return
-		}
-		req.Role = models.RoleStudent
-	}
-
-	// Block admin role creation - only for protected internal use
-	if req.Role == models.RoleAdmin {
-		WriteError(w, http.StatusForbidden, "admin accounts cannot be created via this endpoint")
-		return
-	}
-
-	// Check previous database for existing email
-	existing, err := h.userService.GetUserByEmail(r.Context(), req.Email)
+func (h *UserHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
+	id, err := userRouteID(r)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to verify existing users")
+		writeRepositoryError(w, r, err)
 		return
 	}
-	if existing != nil {
-		WriteError(w, http.StatusConflict, fmt.Sprintf("A user with email '%s' already exists in the database", req.Email))
+	user, _ := middleware.GetUserFromContext(r.Context())
+	var req models.UpdateUserRequest
+	if err := DecodeJSON(r, &req); err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid account details")
 		return
 	}
-
-	user, err := h.userService.CreateUser(r.Context(), req)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	WriteJSON(w, http.StatusCreated, user)
+	account, err := h.userService.UpdateUser(r.Context(), user.UserID, id, req)
+	reply(w, r, http.StatusOK, account, err)
 }
 
 func (h *UserHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := strconv.Atoi(idStr)
+	id, err := userRouteID(r)
 	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid user id")
+		writeRepositoryError(w, r, err)
 		return
 	}
+	user, _ := middleware.GetUserFromContext(r.Context())
+	err = h.userService.DeleteUser(r.Context(), user.UserID, id)
+	reply(w, r, http.StatusOK, map[string]string{"message": "account archived"}, err)
+}
 
-	if err := h.userService.DeleteUser(r.Context(), id); err != nil {
-		WriteError(w, http.StatusInternalServerError, err.Error())
-		return
+func userRouteID(r *http.Request) (int, error) {
+	id, err := strconv.Atoi(chi.URLParam(r, "id"))
+	if err != nil || id <= 0 {
+		return 0, repository.ValidationError("invalid record ID")
 	}
-
-	WriteJSON(w, http.StatusOK, map[string]string{"message": "user deleted successfully"})
+	return id, nil
 }

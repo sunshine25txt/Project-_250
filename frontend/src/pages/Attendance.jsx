@@ -1,321 +1,179 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { getClassesApi } from '../api/classes';
-import { 
-  getClassAttendanceApi, 
-  saveAttendanceApi, 
-  getMyAttendanceApi 
-} from '../api/attendance';
-import { Badge } from '../components/Badge';
-import { 
-  CalendarCheck, 
-  CheckCircle2, 
-  Clock, 
-  XCircle, 
-  HelpCircle, 
-  Save, 
-  Calendar, 
-  Loader2,
-  Check
-} from 'lucide-react';
+import { Badge } from '../components/UI';
+import { getClassesApi, getMyAttendanceApi, saveAttendanceApi } from '../api';
+import { getAcademicPeriods, loadAttendanceRoster, localDate, requestError } from '../api/academic';
 
-export const Attendance = () => {
-  const { user, isStudent } = useAuth();
-  
-  // Faculty/Admin State
-  const [classes, setClasses] = useState([]);
-  const [selectedClassId, setSelectedClassId] = useState('');
-  const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [attendanceRecords, setAttendanceRecords] = useState([]);
-  const [loading, setLoading] = useState(false);
+const statuses = ['present', 'absent', 'late', 'excused'];
+const field = 'rounded-lg border border-slate-300 bg-white p-2 text-sm';
+const primary = 'rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50';
+
+export function Attendance() {
+  const { isStudent } = useAuth();
+  return isStudent ? <AttendanceHistory /> : <AttendanceRegister />;
+}
+
+function AttendanceHistory() {
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    getMyAttendanceApi().then((data) => { if (active) setRows(data); })
+      .catch((err) => { if (active) setError(requestError(err, 'Unable to load attendance history.')); });
+    return () => { active = false; };
+  }, []);
+
+  return <section className="space-y-4">
+    <h2 className="text-2xl font-bold text-slate-900">My attendance</h2>
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    {!rows && !error && <p role="status" className="text-sm text-slate-500">Loading attendance records…</p>}
+    {rows && <div className="overflow-x-auto rounded-xl border bg-white">
+      <table className="w-full text-left text-sm">
+        <thead className="border-b bg-slate-50"><tr><th className="p-3">Date</th><th className="p-3">Status</th><th className="p-3">Remarks</th></tr></thead>
+        <tbody>
+          {rows.map((row) => <tr key={row.id} className="border-b last:border-0">
+            <td className="p-3">{row.date}</td><td className="p-3"><Badge variant={row.status}>{row.status}</Badge></td>
+            <td className="p-3">{row.remarks || '—'}</td>
+          </tr>)}
+          {!rows.length && <tr><td className="p-6 text-slate-500" colSpan={3}>No attendance records.</td></tr>}
+        </tbody>
+      </table>
+    </div>}
+  </section>;
+}
+
+function AttendanceRegister() {
+  const { isAdmin } = useAuth();
+  const [classes, setClasses] = useState(null);
+  const [periods, setPeriods] = useState([]);
+  const [classId, setClassId] = useState('');
+  const [date, setDate] = useState(localDate);
+  const [roster, setRoster] = useState(null);
+  const [revision, setRevision] = useState(0);
+  const [classError, setClassError] = useState('');
+  const [loadError, setLoadError] = useState(null);
+  const [saveError, setSaveError] = useState('');
+  const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
-  const [saveSuccess, setSaveSuccess] = useState(false);
+  const requestKey = `${classId}/${date}/${revision}`;
 
-  // Student Personal State
-  const [studentHistory, setStudentHistory] = useState([]);
-  const [studentLoading, setStudentLoading] = useState(false);
-
-  // Load student personal attendance
   useEffect(() => {
-    if (isStudent) {
-      setStudentLoading(true);
-      getMyAttendanceApi()
-        .then((data) => setStudentHistory(data))
-        .catch((err) => console.error('Failed to load attendance:', err))
-        .finally(() => setStudentLoading(false));
-    } else {
-      // Load classes for teacher/admin
-      getClassesApi().then((data) => {
-        setClasses(data);
-        if (data.length > 0) {
-          setSelectedClassId(data[0].id.toString());
-        }
-      });
-    }
-  }, [isStudent]);
+    let active = true;
+    Promise.all([getClassesApi(isAdmin ? { include_archived: true } : {}), getAcademicPeriods()])
+      .then(([rows, calendar]) => {
+        if (!active) return;
+        setClasses(rows);
+        setPeriods(calendar);
+        const chosen = rows.find((item) => !item.archived_at && calendar.some((period) => period.id === item.academic_period_id && period.status === 'active'))
+          || rows.find((item) => !item.archived_at && !item.academic_period_id);
+        setClassId(chosen ? String(chosen.id) : '');
+      })
+      .catch((err) => { if (active) setClassError(requestError(err, 'Unable to load classes.')); });
+    return () => { active = false; };
+  }, [isAdmin]);
 
-  // Load class attendance sheet whenever class or date changes
   useEffect(() => {
-    if (!isStudent && selectedClassId) {
-      setLoading(true);
-      getClassAttendanceApi(selectedClassId, date)
-        .then((records) => {
-          setAttendanceRecords(records);
-          setSaveSuccess(false);
-        })
-        .catch((err) => console.error('Failed to load class attendance:', err))
-        .finally(() => setLoading(false));
-    }
-  }, [isStudent, selectedClassId, date]);
+    if (!classId || !date) return;
+    const ctl = new AbortController();
+    loadAttendanceRoster(classId, date, ctl.signal)
+      .then((rows) => { if (!ctl.signal.aborted) setRoster({ key: requestKey, rows }); })
+      .catch((err) => { if (!ctl.signal.aborted) setLoadError({ key: requestKey, message: requestError(err, 'Unable to load this roster.') }); });
+    return () => ctl.abort();
+  }, [classId, date, requestKey]);
 
-  const handleStatusChange = (studentId, status) => {
-    setAttendanceRecords((prev) =>
-      prev.map((r) => (r.student_id === studentId ? { ...r, status } : r))
-    );
-  };
+  const ready = roster?.key === requestKey;
+  const rows = ready ? roster.rows : [];
+  const currentError = loadError?.key === requestKey ? loadError.message : '';
+  const loading = Boolean(classId && date && !ready && !currentError);
+  const klass = classes?.find((item) => String(item.id) === classId);
+  const period = periods.find((item) => item.id === klass?.academic_period_id);
+  const readonly = !klass || Boolean(klass?.archived_at) || Boolean(period && period.status !== 'active');
+  const eligible = rows.filter((row) => row.enrollment_id);
+  const canSave = ready && !readonly && eligible.length > 0 && eligible.every((row) => statuses.includes(row.status));
 
-  const handleRemarksChange = (studentId, remarks) => {
-    setAttendanceRecords((prev) =>
-      prev.map((r) => (r.student_id === studentId ? { ...r, remarks } : r))
-    );
-  };
+  function changeSelection(setter, value) {
+    setNotice('');
+    setSaveError('');
+    setRevision((previous) => previous + 1);
+    setter(value);
+  }
 
-  const handleMarkAll = (status) => {
-    setAttendanceRecords((prev) =>
-      prev.map((r) => ({ ...r, status }))
-    );
-  };
+  function editRows(edit) {
+    setNotice('');
+    setRoster((current) => current?.key === requestKey ? { ...current, rows: current.rows.map(edit) } : current);
+  }
 
-  const handleSaveAttendance = async () => {
-    if (!selectedClassId || attendanceRecords.length === 0) return;
+  async function save() {
+    if (!canSave || saving) return;
     setSaving(true);
+    setSaveError('');
+    setNotice('');
     try {
-      const recordsToSave = attendanceRecords.map((r) => ({
-        student_id: r.student_id,
-        status: r.status,
-        remarks: r.remarks || '',
-      }));
-      await saveAttendanceApi(selectedClassId, date, recordsToSave);
-      setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 4000);
+      await saveAttendanceApi(classId, date, eligible.map(({ student_id, enrollment_id, status, remarks, updated_at }) =>
+        ({ student_id, enrollment_id, status, remarks, updated_at })
+      ));
+      setNotice('Attendance saved.');
+      setRevision((previous) => previous + 1);
     } catch (err) {
-      alert(err.response?.data?.error || 'Failed to save attendance');
+      setSaveError(requestError(err, 'Unable to save attendance.'));
     } finally {
       setSaving(false);
     }
-  };
-
-  // Student Personal View
-  if (isStudent) {
-    return (
-      <div className="space-y-6">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900">My Attendance History</h2>
-          <p className="text-sm text-slate-500">Track your daily class attendance and attendance status</p>
-        </div>
-
-        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
-          {studentLoading ? (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 className="w-8 h-8 animate-spin text-brand-600" />
-            </div>
-          ) : studentHistory.length === 0 ? (
-            <div className="text-center py-12">
-              <CalendarCheck className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-              <p className="text-slate-500 text-sm">No attendance records found yet.</p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-100 bg-slate-50/50 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    <th className="py-4 px-6">Date</th>
-                    <th className="py-4 px-6">Status</th>
-                    <th className="py-4 px-6">Remarks</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {studentHistory.map((rec) => (
-                    <tr key={rec.id} className="hover:bg-slate-50/60 transition-colors">
-                      <td className="py-4 px-6 font-medium text-slate-800">{rec.date}</td>
-                      <td className="py-4 px-6">
-                        <Badge variant={rec.status}>{rec.status}</Badge>
-                      </td>
-                      <td className="py-4 px-6 text-slate-500">{rec.remarks || '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
-    );
   }
 
-  // Teacher / Admin Sheet View
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Class Attendance</h2>
-          <p className="text-sm text-slate-500">Select class and date to take and update daily roll call</p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          {saveSuccess && (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-semibold border border-emerald-200 animate-in fade-in">
-              <Check className="w-4 h-4" />
-              <span>Saved successfully!</span>
-            </div>
-          )}
-          <button
-            onClick={handleSaveAttendance}
-            disabled={saving || attendanceRecords.length === 0}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-brand-600 text-white font-semibold text-sm hover:bg-brand-500 shadow-md shadow-brand-600/20 disabled:opacity-50 transition-all"
-          >
-            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            <span>Save Attendance</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Class & Date Selector Filter Bar */}
-      <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm flex flex-col sm:flex-row gap-4 items-center justify-between">
-        <div className="flex flex-wrap items-center gap-4 w-full sm:w-auto">
-          <div>
-            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-              Select Class
-            </label>
-            <select
-              value={selectedClassId}
-              onChange={(e) => setSelectedClassId(e.target.value)}
-              className="px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-semibold text-slate-800 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-brand-500 focus:outline-none"
-            >
-              {classes.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.section})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-              Attendance Date
-            </label>
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-semibold text-slate-800 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-brand-500 focus:outline-none"
-            />
-          </div>
-        </div>
-
-        {/* Quick Batch Actions */}
-        <div className="flex items-center gap-2 self-end sm:self-auto">
-          <button
-            type="button"
-            onClick={() => handleMarkAll('present')}
-            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition-colors"
-          >
-            All Present
-          </button>
-          <button
-            type="button"
-            onClick={() => handleMarkAll('absent')}
-            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 transition-colors"
-          >
-            All Absent
-          </button>
-        </div>
-      </div>
-
-      {/* Roster Table */}
-      <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
-        {loading ? (
-          <div className="flex items-center justify-center py-16">
-            <Loader2 className="w-8 h-8 animate-spin text-brand-600" />
-          </div>
-        ) : attendanceRecords.length === 0 ? (
-          <div className="text-center py-16">
-            <CalendarCheck className="w-12 h-12 text-slate-300 mx-auto mb-2" />
-            <h3 className="font-bold text-slate-700 text-base">No students enrolled in this class</h3>
-            <p className="text-slate-500 text-sm mt-1">Enroll students under Classes to take attendance.</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-100 bg-slate-50/50 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  <th className="py-4 px-6">Student Name</th>
-                  <th className="py-4 px-6 text-center">Status</th>
-                  <th className="py-4 px-6">Remarks / Reason</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {attendanceRecords.map((rec) => {
-                  return (
-                    <tr key={rec.student_id} className="hover:bg-slate-50/50 transition-colors">
-                      <td className="py-4 px-6">
-                        <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center font-bold text-xs">
-                            {rec.student_name?.[0] || 'S'}
-                          </div>
-                          <div>
-                            <p className="font-bold text-slate-800">{rec.student_name}</p>
-                            <p className="text-xs text-slate-400">ID: #{rec.student_id}</p>
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* Status Buttons */}
-                      <td className="py-4 px-6">
-                        <div className="flex items-center justify-center gap-1.5">
-                          {[
-                            { id: 'present', label: 'Present', color: 'bg-emerald-600 text-white' },
-                            { id: 'late', label: 'Late', color: 'bg-amber-500 text-white' },
-                            { id: 'absent', label: 'Absent', color: 'bg-rose-600 text-white' },
-                            { id: 'excused', label: 'Excused', color: 'bg-sky-600 text-white' },
-                          ].map((s) => {
-                            const isSelected = rec.status === s.id;
-                            return (
-                              <button
-                                key={s.id}
-                                type="button"
-                                onClick={() => handleStatusChange(rec.student_id, s.id)}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                                  isSelected
-                                    ? `${s.color} shadow-sm font-bold`
-                                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                                }`}
-                              >
-                                {s.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </td>
-
-                      {/* Remarks Input */}
-                      <td className="py-4 px-6">
-                        <input
-                          type="text"
-                          placeholder="Optional notes (e.g. excused doctor note)..."
-                          value={rec.remarks || ''}
-                          onChange={(e) => handleRemarksChange(rec.student_id, e.target.value)}
-                          className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:ring-1 focus:ring-brand-500 focus:outline-none"
-                        />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+  return <section className="space-y-4">
+    <h2 className="text-2xl font-bold text-slate-900">Attendance register</h2>
+    {classError && <p role="alert" className="text-sm text-red-700">{classError}</p>}
+    <div className="flex flex-wrap items-end gap-3">
+      <label className="grid gap-1 text-sm">Class
+        <select className={field} value={classId} disabled={saving || !classes?.length} onChange={(event) => changeSelection(setClassId, event.target.value)}>
+          <option value="">Select class</option>
+          {classes?.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.section}{item.archived_at ? ' (archived)' : ''}</option>)}
+        </select>
+      </label>
+      <label className="grid gap-1 text-sm">Attendance date
+        <input className={field} type="date" max={localDate()} value={date} disabled={saving} onChange={(event) => changeSelection(setDate, event.target.value)} />
+      </label>
+      <button type="button" className={field} disabled={saving || loading || !classId || !date} onClick={() => {
+        setSaveError('');
+        setNotice('');
+        setRevision((previous) => previous + 1);
+      }}>Reload roster</button>
     </div>
-  );
-};
+    {!classes && !classError && <p role="status" className="text-sm text-slate-500">Loading classes…</p>}
+    {classes?.length === 0 && <p className="text-sm text-slate-500">No classes available.</p>}
+    {loading && <p role="status" className="text-sm text-slate-500">Loading the selected roster…</p>}
+    {currentError && <p role="alert" className="text-sm text-red-700">{currentError}</p>}
+    {saveError && <p role="alert" className="text-sm text-red-700">{saveError}</p>}
+    {notice && <p role="status" className="text-sm text-green-700">{notice}</p>}
+    {ready && <>
+      {rows.length ? <div className="overflow-x-auto rounded-xl border bg-white">
+        <table className="w-full text-left text-sm">
+          <thead className="border-b bg-slate-50"><tr><th className="p-3">Student</th><th className="p-3">Status</th><th className="p-3">Remarks</th></tr></thead>
+          <tbody>{rows.map((row) => {
+            const disabled = readonly || saving || !row.enrollment_id;
+            return <tr key={row.student_id} className="border-b last:border-0">
+              <td className="p-3 font-medium">{row.student_name}</td>
+              <td className="p-3"><select className={field + ' capitalize'} aria-label={`Status for ${row.student_name}`} disabled={disabled} value={row.status} onChange={(event) =>
+                editRows((item) => item.student_id === row.student_id ? { ...item, status: event.target.value } : item)
+              }>
+                <option value="">Unmarked</option>{statuses.map((status) => <option key={status} value={status}>{status}</option>)}
+              </select></td>
+              <td className="p-3"><input className={field + ' w-full'} aria-label={`Remarks for ${row.student_name}`} disabled={disabled} maxLength={1000} value={row.remarks || ''} onChange={(event) =>
+                editRows((item) => item.student_id === row.student_id ? { ...item, remarks: event.target.value } : item)
+              } /></td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div> : <p className="text-sm text-slate-500">No students enrolled for this date.</p>}
+      {readonly && rows.length > 0 && <p className="text-sm text-slate-500">This register is read-only. Submit a correction to revise a historical attendance record.</p>}
+      {!readonly && eligible.length > 0 && <div className="flex flex-wrap gap-2">
+        <button type="button" className={field} disabled={saving} onClick={() => editRows((row) => row.enrollment_id && !row.status ? { ...row, status: 'present' } : row)}>
+          Mark unmarked students present
+        </button>
+        <button type="button" className={primary} disabled={!canSave || saving} onClick={save}>{saving ? 'Saving…' : 'Save attendance'}</button>
+      </div>}
+    </>}
+  </section>;
+}

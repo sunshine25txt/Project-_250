@@ -1,94 +1,64 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
 	"school-management-backend/internal/middleware"
 	"school-management-backend/internal/models"
+	"school-management-backend/internal/repository"
 	"school-management-backend/internal/service"
 )
 
-type AttendanceHandler struct {
-	attendanceService *service.AttendanceService
-}
+type AttendanceHandler struct{ attendanceService *service.AttendanceService }
 
-func NewAttendanceHandler(attendanceService *service.AttendanceService) *AttendanceHandler {
-	return &AttendanceHandler{attendanceService: attendanceService}
+func NewAttendanceHandler(s *service.AttendanceService) *AttendanceHandler {
+	return &AttendanceHandler{attendanceService: s}
 }
 
 func (h *AttendanceHandler) GetClassAttendance(w http.ResponseWriter, r *http.Request) {
-	classIDStr := r.URL.Query().Get("class_id")
-	if classIDStr == "" {
-		WriteError(w, http.StatusBadRequest, "class_id query parameter is required")
-		return
-	}
-
-	classID, err := strconv.Atoi(classIDStr)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid class_id")
-		return
-	}
-
-	date := r.URL.Query().Get("date")
-	records, err := h.attendanceService.GetClassAttendance(r.Context(), classID, date)
-	if err != nil {
-		WriteError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	WriteJSON(w, http.StatusOK, records)
+	user, _ := middleware.GetUserFromContext(r.Context())
+	id, _ := strconv.Atoi(r.URL.Query().Get("class_id"))
+	rows, err := h.attendanceService.GetClassAttendance(r.Context(), id, r.URL.Query().Get("date"), user.Role, user.UserID)
+	reply(w, r, http.StatusOK, rows, err)
 }
 
 func (h *AttendanceHandler) SaveAttendance(w http.ResponseWriter, r *http.Request) {
+	user, _ := middleware.GetUserFromContext(r.Context())
 	var req models.SaveAttendanceRequest
 	if err := DecodeJSON(r, &req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid request body")
+		WriteError(w, http.StatusBadRequest, "invalid attendance records")
 		return
 	}
-
-	if err := h.attendanceService.SaveAttendance(r.Context(), req); err != nil {
-		WriteError(w, http.StatusBadRequest, err.Error())
+	err := h.attendanceService.SaveAttendance(r.Context(), req, user.Role, user.UserID)
+	if errors.Is(err, repository.ErrConflict) {
+		WriteError(w, http.StatusConflict, "the roster or attendance changed. Reload the sheet before saving.")
 		return
 	}
-
-	WriteJSON(w, http.StatusOK, map[string]string{"message": "attendance saved successfully"})
+	if err != nil {
+		writeRepositoryError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]string{"message": "attendance saved"})
 }
 
 func (h *AttendanceHandler) GetMyAttendance(w http.ResponseWriter, r *http.Request) {
-	claims, ok := middleware.GetUserFromContext(r.Context())
-	if !ok {
-		WriteError(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-
-	records, err := h.attendanceService.GetStudentAttendance(r.Context(), claims.UserID)
-	if err != nil {
-		WriteError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	WriteJSON(w, http.StatusOK, records)
+	user, _ := middleware.GetUserFromContext(r.Context())
+	h.studentAttendance(w, r, user.UserID, user.Role, user.UserID)
 }
 
 func (h *AttendanceHandler) GetStudentAttendance(w http.ResponseWriter, r *http.Request) {
-	studentIDStr := r.URL.Query().Get("student_id")
-	if studentIDStr == "" {
-		WriteError(w, http.StatusBadRequest, "student_id is required")
+	user, _ := middleware.GetUserFromContext(r.Context())
+	id, _ := strconv.Atoi(r.URL.Query().Get("student_id"))
+	if id <= 0 {
+		WriteError(w, http.StatusBadRequest, "invalid student ID")
 		return
 	}
+	h.studentAttendance(w, r, id, user.Role, user.UserID)
+}
 
-	studentID, err := strconv.Atoi(studentIDStr)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid student_id")
-		return
-	}
-
-	records, err := h.attendanceService.GetStudentAttendance(r.Context(), studentID)
-	if err != nil {
-		WriteError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	WriteJSON(w, http.StatusOK, records)
+func (h *AttendanceHandler) studentAttendance(w http.ResponseWriter, r *http.Request, id int, role string, viewer int) {
+	rows, err := h.attendanceService.GetStudentAttendance(r.Context(), id, role, viewer)
+	reply(w, r, http.StatusOK, rows, err)
 }

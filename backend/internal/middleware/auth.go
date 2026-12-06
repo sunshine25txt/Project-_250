@@ -2,7 +2,9 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -13,36 +15,35 @@ type contextKey string
 
 const UserContextKey contextKey = "user_claims"
 
-func AuthMiddleware(jwtSecret string) func(http.Handler) http.Handler {
+type SessionLookup func(context.Context, int, string) (*models.User, error)
+
+func AuthMiddleware(secret string, lookup SessionLookup) func(http.Handler) http.Handler {
+	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithIssuer(models.SessionTokenIssuer), jwt.WithExpirationRequired(), jwt.WithIssuedAt())
+	key := []byte(secret)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			authHeader := r.Header.Get("Authorization")
-			if authHeader == "" {
-				http.Error(w, `{"error":"authorization header required"}`, http.StatusUnauthorized)
+			parts := strings.Fields(r.Header.Get("Authorization"))
+			if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || len(parts[1]) > 4096 {
+				writeAuthError(w, http.StatusUnauthorized, "sign in is required")
 				return
 			}
-
-			parts := strings.Split(authHeader, " ")
-			if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
-				http.Error(w, `{"error":"invalid authorization header format"}`, http.StatusUnauthorized)
-				return
-			}
-
-			tokenStr := parts[1]
 			claims := &models.JWTClaims{}
-
-			token, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (interface{}, error) {
-				if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-					return nil, jwt.ErrSignatureInvalid
-				}
-				return []byte(jwtSecret), nil
-			})
-
-			if err != nil || !token.Valid {
-				http.Error(w, `{"error":"invalid or expired token"}`, http.StatusUnauthorized)
+			_, err := parser.ParseWithClaims(parts[1], claims, func(*jwt.Token) (any, error) { return key, nil })
+			if err != nil || claims.UserID < 1 || len(claims.ID) != 43 || claims.Subject != strconv.Itoa(claims.UserID) {
+				writeAuthError(w, http.StatusUnauthorized, "invalid or expired session")
 				return
 			}
-
+			user, err := lookup(r.Context(), claims.UserID, claims.ID)
+			if err != nil {
+				writeAuthError(w, http.StatusServiceUnavailable, "could not check your session")
+				return
+			}
+			if user == nil {
+				writeAuthError(w, http.StatusUnauthorized, "invalid or expired session")
+				return
+			}
+			claims.Role, claims.Email, claims.Name = user.Role, user.Email, user.Name
 			ctx := context.WithValue(r.Context(), UserContextKey, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -54,29 +55,27 @@ func RequireRoles(roles ...string) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			claims, ok := GetUserFromContext(r.Context())
 			if !ok {
-				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				writeAuthError(w, http.StatusUnauthorized, "sign in is required")
 				return
 			}
-
-			hasRole := false
 			for _, role := range roles {
 				if claims.Role == role {
-					hasRole = true
-					break
+					next.ServeHTTP(w, r)
+					return
 				}
 			}
-
-			if !hasRole {
-				http.Error(w, `{"error":"forbidden: insufficient permissions"}`, http.StatusForbidden)
-				return
-			}
-
-			next.ServeHTTP(w, r)
+			writeAuthError(w, http.StatusForbidden, "you do not have permission to perform this action")
 		})
 	}
 }
 
 func GetUserFromContext(ctx context.Context) (*models.JWTClaims, bool) {
 	claims, ok := ctx.Value(UserContextKey).(*models.JWTClaims)
-	return claims, ok
+	return claims, ok && claims != nil
+}
+
+func writeAuthError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
 }

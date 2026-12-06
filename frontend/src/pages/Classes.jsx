@@ -1,454 +1,440 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
+import { Modal } from '../components/UI';
 import { useAuth } from '../context/AuthContext';
-import { 
-  getClassesApi, 
-  getClassDetailsApi, 
-  createClassApi, 
-  deleteClassApi, 
-  enrollStudentApi, 
-  removeStudentApi 
-} from '../api/classes';
-import { getUsersApi } from '../api/users';
-import { Modal } from '../components/Modal';
-import { Badge } from '../components/Badge';
-import { 
-  BookOpen, 
-  Plus, 
-  Users, 
-  Calendar, 
-  MapPin, 
-  Trash2, 
-  UserPlus, 
-  UserMinus, 
-  Loader2,
-  GraduationCap
-} from 'lucide-react';
+import { createClassApi, deleteClassApi, getClassDetailsApi, getClassesApi, getCurriculumCoursesApi, getSemestersApi, getUsersApi, removeStudentApi } from '../api';
+import {
+  createAcademicPeriod, createAcademicYear, getAcademicPeriods, getAcademicYears, getAuditEvents, getClassSubjects,
+  loadPromotionCandidates, moveStudents, requestError, setClassSubjects, transitionAcademicPeriod, updateClass,
+} from '../api/academic';
 
-export const Classes = () => {
-  const { isAdmin, isTeacher } = useAuth();
-  const [classes, setClasses] = useState([]);
-  const [teachers, setTeachers] = useState([]);
-  const [allStudents, setAllStudents] = useState([]);
-  const [loading, setLoading] = useState(true);
+const field = 'w-full rounded-lg border border-slate-300 bg-white p-2 text-sm';
+const primary = 'rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50';
+const secondary = 'rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50';
+const initial = { name: '', section: '', room: '', schedule: '', teacher_id: '', academic_period_id: '', curriculum_level_id: '' };
 
-  // Create Class Modal
-  const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [newClass, setNewClass] = useState({
-    name: '',
-    section: '',
-    teacher_id: '',
-    room: '',
-    schedule: '',
-  });
+export function Classes({ selection }) {
+  const { isAdmin, isStudent } = useAuth();
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [tab, setTab] = useState('directory');
+  const [editor, setEditor] = useState(null);
+  const [confirmArchive, setConfirmArchive] = useState(null);
+  const [editingRoster, setEditingRoster] = useState(null);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [periodFilter, setPeriodFilter] = useState('');
 
-  // Details & Enrollment Modal
-  const [selectedClass, setSelectedClass] = useState(null);
-  const [detailsModalOpen, setDetailsModalOpen] = useState(false);
-  const [selectedStudentToEnroll, setSelectedStudentToEnroll] = useState('');
-  const [modalLoading, setModalLoading] = useState(false);
+  async function load() {
+    const [classes, teachers, levels, years, periods, courses] = await Promise.all([
+      getClassesApi(isAdmin ? { include_archived: true } : {}), isAdmin ? getUsersApi('teacher') : [],
+      isAdmin ? getSemestersApi() : [], isAdmin ? getAcademicYears() : [], isAdmin ? getAcademicPeriods() : [],
+      isStudent ? getCurriculumCoursesApi() : [],
+    ]);
+    setData({ classes, teachers, levels, years, periods, courses });
+  }
 
-  const fetchClasses = async () => {
+  useEffect(() => {
+    load().catch((err) => setError(requestError(err, 'Unable to load classes.')));
+  }, [isAdmin, isStudent]);
+
+  useEffect(() => {
+    if (selection?.kind === 'class') {
+      setTab('directory');
+      setPeriodFilter('');
+    }
+  }, [selection]);
+
+  async function archiveClass() {
+    setError('');
+    setArchiveBusy(true);
     try {
-      const data = await getClassesApi();
-      setClasses(data);
+      await deleteClassApi(confirmArchive.id);
+      setConfirmArchive(null);
+      await load();
     } catch (err) {
-      console.error('Error fetching classes:', err);
+      setError(requestError(err, 'Unable to archive the class.'));
+    } finally {
+      setArchiveBusy(false);
+    }
+  }
+
+  const refresh = () => load().catch((err) => setError(requestError(err, 'Unable to refresh classes.')));
+  const rows = data?.classes.filter((item) => !periodFilter || String(item.academic_period_id || 'legacy') === periodFilter) ?? [];
+
+  return <section className="space-y-5">
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <h2 className="text-2xl font-bold text-slate-900">{isAdmin ? 'Class management' : 'My classes'}</h2>
+      {isAdmin && tab === 'directory' && <button className={primary} onClick={() => setEditor({ ...initial })}>Add class</button>}
+    </header>
+    {isAdmin && <nav className="flex flex-wrap gap-2" aria-label="Class management sections">
+      {[['directory', 'Classes'], ['calendar', 'Academic calendar'], ['promotion', 'Bulk enrollment and promotion'], ['audit', 'Audit history']].map(([key, label]) =>
+        <button key={key} className={tab === key ? primary : secondary} aria-pressed={tab === key} onClick={() => { setError(''); setTab(key); }}>{label}</button>
+      )}
+    </nav>}
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    {!data && !error && <p role="status" className="text-sm text-slate-500">Loading classes…</p>}
+    {data && tab === 'calendar' && <AcademicCalendar data={data} onSaved={refresh} />}
+    {data && tab === 'promotion' && <BulkEnrollment data={data} onSaved={refresh} />}
+    {data && tab === 'audit' && <AuditHistory />}
+    {data && tab === 'directory' && <>
+      {isAdmin && <select aria-label="Filter by semester" className={field + ' max-w-xs'} value={periodFilter} onChange={(event) => setPeriodFilter(event.target.value)}>
+        <option value="">All semesters</option><option value="legacy">Legacy classes</option>
+        {data.periods.map((period) => <option key={period.id} value={period.id}>{period.name}</option>)}
+      </select>}
+      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <table className="w-full text-left text-sm">
+          <thead className="border-b bg-slate-50 text-slate-600"><tr>
+            <th className="p-3">Class</th><th className="p-3">Teacher</th><th className="p-3">Room and schedule</th>
+            {!isStudent && <th className="p-3">Actions</th>}
+          </tr></thead>
+          <tbody>{rows.map((item) => <tr key={item.id} className={'border-b last:border-0 ' + (selection?.kind === 'class' && selection.id === item.id ? 'bg-brand-50' : '')}>
+            <td className="p-3 font-medium">{item.name} · {item.section}
+              {item.archived_at && <span className="ml-2 text-xs text-slate-500">Archived</span>}
+              {isAdmin && <span className="block text-xs font-normal text-slate-500">{data.periods.find((period) => period.id === item.academic_period_id)?.name || 'Legacy class'}</span>}
+            </td>
+            <td className="p-3">{item.teacher_name || 'Unassigned'}</td>
+            <td className="p-3">{[item.room, item.schedule].filter(Boolean).join(' · ') || '—'}</td>
+            {!isStudent && <td className="space-x-3 whitespace-nowrap p-3">
+              <button className="text-brand-700" onClick={() => setEditingRoster(item)}>Roster and subjects</button>
+              {isAdmin && !item.archived_at && <>
+                <button className="text-brand-700" onClick={() => setEditor(item)}>Edit</button>
+                <button className="text-red-700" onClick={() => setConfirmArchive(item)}>Archive</button>
+              </>}
+            </td>}
+          </tr>)}
+          {!rows.length && <tr><td className="p-6 text-slate-500" colSpan={isStudent ? 3 : 4}>No classes for this view.</td></tr>}</tbody>
+        </table>
+      </div>
+      {isStudent && <div className="rounded-xl border bg-white p-4">
+        <h3 className="mb-3 font-semibold">My subjects</h3>
+        {data.courses.length ? <ul className="grid gap-2 text-sm sm:grid-cols-2">
+          {data.courses.map((item) => <li key={item.id}>{item.title} <span className="text-slate-500">· {item.course_code}</span></li>)}
+        </ul> : <p className="text-sm text-slate-500">No subjects have been assigned to your enrollment.</p>}
+      </div>}
+    </>}
+    {editor && <ClassEditor item={editor} data={data} onClose={() => setEditor(null)} onSaved={() => { setEditor(null); refresh(); }} />}
+    {editingRoster && <ClassRoster item={editingRoster} allowEdit={isAdmin && !editingRoster.archived_at} onClose={() => { setEditingRoster(null); refresh(); }} />}
+    <Modal isOpen={Boolean(confirmArchive)} title="Archive class" onClose={() => { if (!archiveBusy) setConfirmArchive(null); }}>
+      <p className="mb-4 text-sm">{confirmArchive?.name} · {confirmArchive?.section} will close to new enrollment. Existing academic records will be retained.</p>
+      {error && <p role="alert" className="mb-2 text-sm text-red-700">{error}</p>}
+      <button className="rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled={archiveBusy} onClick={archiveClass}>Archive class</button>
+    </Modal>
+  </section>;
+}
+
+function ClassEditor({ item, data, onClose, onSaved }) {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const periods = data.periods.filter((period) => period.status !== 'closed');
+  async function save(event) {
+    event.preventDefault();
+    setError('');
+    setBusy(true);
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    for (const key of ['teacher_id', 'academic_period_id', 'curriculum_level_id']) values[key] = Number(values[key]) || null;
+    try {
+      if (item.id) await updateClass(item.id, values);
+      else await createClassApi(values);
+      onSaved();
+    } catch (err) {
+      setError(requestError(err, 'Unable to save the class.'));
+      setBusy(false);
+    }
+  }
+  return <Modal isOpen title={item.id ? 'Edit class' : 'Add class'} onClose={() => { if (!busy) onClose(); }}>
+    <form onSubmit={save} className="grid gap-3">
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {!item.id && !periods.length && <p className="text-sm text-slate-600">Add a semester in the academic calendar before creating classes.</p>}
+      {!item.id && <>
+        <label className="text-sm">Semester<select name="academic_period_id" className={field} required defaultValue="">
+          <option value="">Select semester</option>{periods.map((period) => <option key={period.id} value={period.id}>{period.name}</option>)}
+        </select></label>
+        <label className="text-sm">Curriculum level<select name="curriculum_level_id" className={field} required defaultValue="">
+          <option value="">Select level</option>{data.levels.map((level) => <option key={level.id} value={level.id}>{level.name}</option>)}
+        </select></label>
+      </>}
+      {[['name', 'Class name', 100], ['section', 'Section', 50], ['room', 'Room', 50], ['schedule', 'Schedule note', 100]].map(([name, label, max]) =>
+        <label key={name} className="text-sm">{label}<input className={field} name={name} required={name === 'name' || name === 'section'} maxLength={max} defaultValue={item[name]} /></label>
+      )}
+      <label className="text-sm">Assigned teacher<select name="teacher_id" className={field} defaultValue={item.teacher_id || ''}>
+        <option value="">Unassigned</option>{data.teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
+      </select></label>
+      <button className={primary} disabled={busy || (!item.id && !periods.length)}>{busy ? 'Saving…' : 'Save class'}</button>
+    </form>
+  </Modal>;
+}
+
+function ClassRoster({ item, allowEdit, onClose }) {
+  const [data, setData] = useState(null);
+  const [selected, setSelected] = useState([]);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [ending, setEnding] = useState(null);
+  const subjectEdit = allowEdit && item.curriculum_level_id;
+
+  async function load(signal) {
+    const [details, assigned, choices] = await Promise.all([
+      getClassDetailsApi(item.id), getClassSubjects(item.id, signal), subjectEdit ? getCurriculumCoursesApi(item.curriculum_level_id) : [],
+    ]);
+    if (!signal?.aborted) {
+      setData({ details, assigned, choices });
+      setSelected(assigned.map((subject) => subject.id));
+    }
+  }
+  useEffect(() => {
+    const ctl = new AbortController();
+    load(ctl.signal).catch((err) => { if (!ctl.signal.aborted) setError(requestError(err, 'Unable to load this class.')); });
+    return () => ctl.abort();
+  }, [item.id]);
+
+  async function submit(action, message, fallback) {
+    setError('');
+    setNotice('');
+    setBusy(true);
+    try {
+      await action();
+      await load();
+      setNotice(message);
+      setEnding(null);
+    } catch (err) {
+      setError(requestError(err, fallback));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Modal isOpen title={`${item.name} · ${item.section}`} onClose={() => { if (!busy) onClose(); }} maxWidth="max-w-2xl">
+    {error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>}
+    {notice && <p role="status" className="mb-3 text-sm text-green-700">{notice}</p>}
+    {!data && !error && <p role="status">Loading class roster and subjects…</p>}
+    {data && <div className="space-y-5 text-sm">
+      <section>
+        <h4 className="mb-2 font-semibold">Roster</h4>
+        {data.details.students.length ? <ul className="divide-y">{data.details.students.map((student) =>
+          <li key={student.id} className="flex items-center justify-between gap-2 py-2">
+            <span>{student.name}{student.roll_number && ` · Roll ${student.roll_number}`}</span>
+            {allowEdit && (ending === student.id ? <span className="space-x-2">
+              <button disabled={busy} onClick={() => setEnding(null)}>Cancel</button>
+              <button className="text-red-700" disabled={busy} onClick={() => submit(() => removeStudentApi(item.id, student.id), 'Enrollment ends tomorrow.', 'Unable to end enrollment.')}>Confirm end</button>
+            </span> : <button className="text-red-700" disabled={busy} onClick={() => setEnding(student.id)}>End enrollment</button>)}
+          </li>
+        )}</ul> : <p className="text-slate-500">No students enrolled.</p>}
+      </section>
+      <section>
+        <h4 className="mb-2 font-semibold">Subjects</h4>
+        {subjectEdit ? <>
+          {data.choices.length ? <div className="grid gap-2 sm:grid-cols-2">{data.choices.map((subject) =>
+            <label key={subject.id} className="flex items-center gap-2"><input type="checkbox" checked={selected.includes(subject.id)} onChange={(event) =>
+              setSelected((previous) => event.target.checked ? [...previous, subject.id] : previous.filter((id) => id !== subject.id))
+            } />{subject.title}</label>
+          )}</div> : <p className="text-slate-500">Add subjects to this level in Curriculum.</p>}
+          {data.choices.length > 0 && <button className={primary + ' mt-3'} disabled={busy} onClick={() => submit(() => setClassSubjects(item.id, selected), 'Class subjects saved.', 'Unable to save class subjects.')}>Save subjects</button>}
+        </> : data.assigned.length ? <ul className="space-y-1">{data.assigned.map((subject) => <li key={subject.id}>{subject.title}</li>)}</ul> :
+          <p className="text-slate-500">No subjects assigned.</p>}
+      </section>
+    </div>}
+  </Modal>;
+}
+
+function AcademicCalendar({ data, onSaved }) {
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [transition, setTransition] = useState(null);
+
+  async function submit(action, success, form) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await action();
+      form?.reset();
+      setTransition(null);
+      setNotice(success);
+      await onSaved();
+    } catch (err) {
+      setError(requestError(err, 'Unable to update the academic calendar.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="space-y-4">
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    {notice && <p role="status" className="text-sm text-green-700">{notice}</p>}
+    <div className="grid gap-4 md:grid-cols-2">
+      <form className="space-y-3 rounded-xl border bg-white p-4" onSubmit={(event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const values = Object.fromEntries(new FormData(form));
+        submit(() => createAcademicYear(values), 'Academic year added.', form);
+      }}>
+        <h3 className="font-semibold">Add academic year</h3>
+        <label className="block text-sm">Year name<input name="name" className={field} required maxLength={80} /></label>
+        <DateFields />
+        <button className={primary} disabled={busy}>Add year</button>
+      </form>
+      <form className="space-y-3 rounded-xl border bg-white p-4" onSubmit={(event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const values = Object.fromEntries(new FormData(form));
+        values.academic_year_id = Number(values.academic_year_id);
+        values.term_no = Number(values.term_no);
+        submit(() => createAcademicPeriod(values), 'Semester added.', form);
+      }}>
+        <h3 className="font-semibold">Add semester</h3>
+        <label className="block text-sm">Academic year<select name="academic_year_id" className={field} required defaultValue="">
+          <option value="">Select year</option>{data.years.map((year) => <option key={year.id} value={year.id}>{year.name}</option>)}
+        </select></label>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="text-sm">Semester name<input name="name" className={field} required maxLength={80} /></label>
+          <label className="text-sm">Semester number<input name="term_no" type="number" min="1" max="4" className={field} required /></label>
+        </div>
+        <DateFields />
+        <button className={primary} disabled={busy || !data.years.length}>Add semester</button>
+      </form>
+    </div>
+    <section className="rounded-xl border bg-white p-4">
+      <h3 className="mb-3 font-semibold">Academic calendar</h3>
+      {!data.years.length && <p className="text-sm text-slate-500">No academic years configured.</p>}
+      {data.years.map((year) => <div key={year.id} className="border-t py-3">
+        <p className="font-medium">{year.name} <span className="text-sm font-normal text-slate-500">{year.starts_on} to {year.ends_on}</span></p>
+        {!data.periods.some((period) => period.academic_year_id === year.id) && <p className="mt-1 text-sm text-slate-500">No semesters configured.</p>}
+        <ul className="mt-2 space-y-2">{data.periods.filter((period) => period.academic_year_id === year.id).map((period) => <li key={period.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span>{period.name} · {period.starts_on} to {period.ends_on} · <span className="capitalize">{period.status}</span></span>
+          {period.status !== 'closed' && (transition?.id === period.id ? <span className="space-x-2">
+            <button className={secondary} disabled={busy} onClick={() => setTransition(null)}>Cancel</button>
+            <button className={primary} disabled={busy} onClick={() => submit(() => transitionAcademicPeriod(period.id, transition.status), 'Semester status updated.')}>Confirm {transition.status === 'active' ? 'activation' : 'closure'}</button>
+          </span> : <button className={secondary} disabled={busy} onClick={() => setTransition({ id: period.id, status: period.status === 'planned' ? 'active' : 'closed' })}>{period.status === 'planned' ? 'Activate' : 'Close'}</button>)}
+        </li>)}</ul>
+      </div>)}
+    </section>
+  </div>;
+}
+
+function DateFields() {
+  return <div className="grid grid-cols-2 gap-2">
+    <label className="text-sm">Start date<input name="starts_on" type="date" className={field} required /></label>
+    <label className="text-sm">End date<input name="ends_on" type="date" className={field} required /></label>
+  </div>;
+}
+
+function BulkEnrollment({ data, onSaved }) {
+  const [students, setStudents] = useState(null);
+  const [selected, setSelected] = useState([]);
+  const [source, setSource] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const key = `${source}/${revision}`;
+  useEffect(() => {
+    const ctl = new AbortController();
+    const query = source && source !== 'unassigned' ? loadPromotionCandidates(source, ctl.signal) : getUsersApi('student');
+    query.then((rows) => { if (!ctl.signal.aborted) setStudents({ key, rows }); }).catch((err) => {
+      if (!ctl.signal.aborted) setError(requestError(err, 'Unable to load students.'));
+    });
+    return () => ctl.abort();
+  }, [source, key]);
+  const targets = data.classes.filter((item) => !item.archived_at && data.periods.some((period) => period.id === item.academic_period_id && period.status !== 'closed'));
+  const ready = students?.key === key;
+  const visible = ready ? students.rows.filter((student) => source !== 'unassigned' || !student.class_id) : [];
+
+  async function save(event) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await moveStudents({ class_id: Number(form.get('class_id')), student_ids: selected, effective_on: form.get('effective_on') });
+      setNotice(`Enrollment saved for ${selected.length} student${selected.length === 1 ? '' : 's'}.`);
+      setSelected([]);
+      setRevision((previous) => previous + 1);
+      await onSaved();
+    } catch (err) {
+      setError(requestError(err, 'Unable to move students.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <form onSubmit={save} className="space-y-4 rounded-xl border bg-white p-4">
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    {notice && <p role="status" className="text-sm text-green-700">{notice}</p>}
+    <div className="grid gap-3 md:grid-cols-3">
+      <label className="text-sm">Source class<select className={field} disabled={busy} value={source} onChange={(event) => {
+        setSource(event.target.value);
+        setSelected([]);
+        setError('');
+        setRevision((previous) => previous + 1);
+      }}>
+        <option value="">All students</option><option value="unassigned">Unassigned students</option>
+        {data.classes.map((item) => <option value={item.id} key={item.id}>
+          {item.name} · {item.section} · {data.periods.find((period) => period.id === item.academic_period_id)?.name || 'Legacy class'}
+        </option>)}
+      </select></label>
+      <label className="text-sm">Destination class<select className={field} name="class_id" required defaultValue="">
+        <option value="">Select destination</option>
+        {targets.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.section} · {data.periods.find((period) => period.id === item.academic_period_id)?.name}</option>)}
+      </select></label>
+      <label className="text-sm">Effective date (optional)<input className={field} name="effective_on" type="date" /></label>
+    </div>
+    {!ready && !error && <p role="status" className="text-sm text-slate-500">Loading students…</p>}
+    {ready && !visible.length && <p className="text-sm text-slate-500">No students match the source class.</p>}
+    {visible.length > 0 && <>
+      <div className="flex justify-between text-sm">
+        <button type="button" className="text-brand-700" onClick={() => setSelected(selected.length ? [] : visible.slice(0, 500).map((student) => student.id))}>
+          {selected.length ? 'Clear selection' : 'Select up to 500 students'}
+        </button><span>{selected.length} selected</span>
+      </div>
+      <div className="grid max-h-64 gap-2 overflow-auto border p-3 sm:grid-cols-2">
+        {visible.map((student) => <label className="flex items-center gap-2 text-sm" key={student.id}>
+          <input type="checkbox" checked={selected.includes(student.id)} disabled={busy || (selected.length >= 500 && !selected.includes(student.id))} onChange={(event) =>
+            setSelected((items) => event.target.checked ? [...items, student.id] : items.filter((id) => id !== student.id))
+          } />{student.name}
+        </label>)}
+      </div>
+    </>}
+    <button className={primary} disabled={busy || !selected.length || !targets.length}>{busy ? 'Saving…' : 'Confirm enrollment changes'}</button>
+  </form>;
+}
+
+function AuditHistory() {
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+
+  async function load(before) {
+    setError('');
+    setLoading(true);
+    try {
+      const page = await getAuditEvents(before);
+      setRows((previous) => before ? [...previous, ...page] : page);
+      setHasMore(page.length === 100);
+    } catch (err) {
+      setError(requestError(err, 'Unable to load audit history.'));
     } finally {
       setLoading(false);
     }
-  };
-
-  const loadDependencies = async () => {
-    try {
-      if (isAdmin || isTeacher) {
-        const [teachersData, studentsData] = await Promise.all([
-          getUsersApi('teacher'),
-          getUsersApi('student'),
-        ]);
-        setTeachers(teachersData);
-        setAllStudents(studentsData);
-      }
-    } catch (err) {
-      console.error('Error fetching teachers/students:', err);
-    }
-  };
-
-  useEffect(() => {
-    fetchClasses();
-    loadDependencies();
-  }, []);
-
-  const handleCreateClass = async (e) => {
-    e.preventDefault();
-    try {
-      const payload = {
-        name: newClass.name,
-        section: newClass.section,
-        room: newClass.room,
-        schedule: newClass.schedule,
-        teacher_id: newClass.teacher_id ? parseInt(newClass.teacher_id, 10) : null,
-      };
-      await createClassApi(payload);
-      setNewClass({ name: '', section: '', teacher_id: '', room: '', schedule: '' });
-      setCreateModalOpen(false);
-      await fetchClasses();
-    } catch (err) {
-      alert(err.response?.data?.error || 'Failed to create class');
-    }
-  };
-
-  const handleDeleteClass = async (id, e) => {
-    e.stopPropagation();
-    if (!window.confirm('Are you sure you want to delete this class? This will also remove all enrollments and attendance records.')) return;
-    try {
-      await deleteClassApi(id);
-      await fetchClasses();
-    } catch (err) {
-      alert(err.response?.data?.error || 'Failed to delete class');
-    }
-  };
-
-  const handleOpenDetails = async (classItem) => {
-    setModalLoading(true);
-    setDetailsModalOpen(true);
-    try {
-      const details = await getClassDetailsApi(classItem.id);
-      setSelectedClass(details);
-    } catch (err) {
-      alert(err.response?.data?.error || 'Failed to load class details');
-      setDetailsModalOpen(false);
-    } finally {
-      setModalLoading(false);
-    }
-  };
-
-  const handleEnrollStudent = async (e) => {
-    e.preventDefault();
-    if (!selectedStudentToEnroll || !selectedClass) return;
-    try {
-      await enrollStudentApi(selectedClass.id, parseInt(selectedStudentToEnroll, 10));
-      setSelectedStudentToEnroll('');
-      const updated = await getClassDetailsApi(selectedClass.id);
-      setSelectedClass(updated);
-      await fetchClasses();
-    } catch (err) {
-      alert(err.response?.data?.error || 'Failed to enroll student');
-    }
-  };
-
-  const handleRemoveStudent = async (studentId) => {
-    if (!window.confirm('Remove this student from the class?')) return;
-    try {
-      await removeStudentApi(selectedClass.id, studentId);
-      const updated = await getClassDetailsApi(selectedClass.id);
-      setSelectedClass(updated);
-      await fetchClasses();
-    } catch (err) {
-      alert(err.response?.data?.error || 'Failed to remove student');
-    }
-  };
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-[60vh]">
-        <Loader2 className="w-8 h-8 animate-spin text-brand-600" />
-      </div>
-    );
   }
+  useEffect(() => { load(); }, []);
 
-  return (
-    <div className="space-y-6">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Academic Classes</h2>
-          <p className="text-sm text-slate-500">Manage courses, schedules, and student enrollments</p>
-        </div>
-
-        {isAdmin && (
-          <button
-            onClick={() => setCreateModalOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-brand-600 text-white font-semibold text-sm hover:bg-brand-500 shadow-md shadow-brand-600/20 transition-all"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Create Class</span>
-          </button>
-        )}
-      </div>
-
-      {/* Classes Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {classes.map((c) => (
-          <div
-            key={c.id}
-            onClick={() => handleOpenDetails(c)}
-            className="group relative bg-white rounded-3xl p-6 border border-slate-200/80 shadow-sm hover:shadow-xl hover:border-brand-200 transition-all duration-200 cursor-pointer flex flex-col justify-between"
-          >
-            <div>
-              <div className="flex items-start justify-between gap-2 mb-3">
-                <span className="px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-brand-50 text-brand-700 border border-brand-200">
-                  {c.section}
-                </span>
-
-                {isAdmin && (
-                  <button
-                    onClick={(e) => handleDeleteClass(c.id, e)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                    title="Delete Class"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-
-              <h3 className="text-lg font-bold text-slate-900 group-hover:text-brand-600 transition-colors mb-2">
-                {c.name}
-              </h3>
-
-              <div className="space-y-2 text-xs text-slate-500 mb-6">
-                <div className="flex items-center gap-2">
-                  <GraduationCap className="w-4 h-4 text-slate-400" />
-                  <span className="font-medium text-slate-700">
-                    {c.teacher_name || 'No teacher assigned'}
-                  </span>
-                </div>
-                {c.room && (
-                  <div className="flex items-center gap-2">
-                    <MapPin className="w-4 h-4 text-slate-400" />
-                    <span>{c.room}</span>
-                  </div>
-                )}
-                {c.schedule && (
-                  <div className="flex items-center gap-2">
-                    <Calendar className="w-4 h-4 text-slate-400" />
-                    <span>{c.schedule}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
-                <Users className="w-4 h-4 text-brand-500" />
-                <span>{c.student_count || 0} Students Enrolled</span>
-              </div>
-              <span className="text-xs font-bold text-brand-600 group-hover:translate-x-0.5 transition-transform">
-                View Roster &rarr;
-              </span>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {classes.length === 0 && (
-        <div className="text-center py-16 bg-white rounded-3xl border border-slate-200/80">
-          <BookOpen className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-          <h3 className="font-bold text-slate-700 text-lg">No classes found</h3>
-          <p className="text-slate-500 text-sm mt-1">Get started by creating your first academic class.</p>
-        </div>
-      )}
-
-      {/* Create Class Modal */}
-      <Modal
-        isOpen={createModalOpen}
-        onClose={() => setCreateModalOpen(false)}
-        title="Add New Academic Class"
-      >
-        <form onSubmit={handleCreateClass} className="space-y-4">
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
-              Course / Class Name
-            </label>
-            <input
-              type="text"
-              required
-              placeholder="e.g. Advanced Calculus"
-              value={newClass.name}
-              onChange={(e) => setNewClass({ ...newClass, name: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-brand-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
-              Section / Grade
-            </label>
-            <input
-              type="text"
-              required
-              placeholder="e.g. Grade 10 - Section A"
-              value={newClass.section}
-              onChange={(e) => setNewClass({ ...newClass, section: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-brand-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
-              Assigned Teacher
-            </label>
-            <select
-              value={newClass.teacher_id}
-              onChange={(e) => setNewClass({ ...newClass, teacher_id: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-brand-500 focus:outline-none bg-white"
-            >
-              <option value="">Select a teacher (Optional)</option>
-              {teachers.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.email})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
-                Room / Lab
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. Science Lab 2"
-                value={newClass.room}
-                onChange={(e) => setNewClass({ ...newClass, room: e.target.value })}
-                className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-brand-500 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
-                Schedule
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. Mon, Wed 10:00 AM"
-                value={newClass.schedule}
-                onChange={(e) => setNewClass({ ...newClass, schedule: e.target.value })}
-                className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-brand-500 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="pt-3 flex justify-end gap-3">
-            <button
-              type="button"
-              onClick={() => setCreateModalOpen(false)}
-              className="px-4 py-2 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="px-5 py-2 rounded-xl text-sm font-semibold bg-brand-600 text-white hover:bg-brand-500 shadow-sm"
-            >
-              Create Class
-            </button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Class Details & Roster Modal */}
-      <Modal
-        isOpen={detailsModalOpen}
-        onClose={() => setDetailsModalOpen(false)}
-        title={selectedClass ? `${selectedClass.name} (${selectedClass.section})` : 'Class Details'}
-        maxWidth="max-w-2xl"
-      >
-        {modalLoading ? (
-          <div className="flex justify-center py-8">
-            <Loader2 className="w-8 h-8 animate-spin text-brand-600" />
-          </div>
-        ) : selectedClass ? (
-          <div className="space-y-6">
-            {/* Class Info Box */}
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
-              <div>
-                <span className="text-slate-400 block font-medium">Instructor:</span>
-                <span className="font-bold text-slate-800">{selectedClass.teacher_name || 'None'}</span>
-              </div>
-              <div>
-                <span className="text-slate-400 block font-medium">Room:</span>
-                <span className="font-bold text-slate-800">{selectedClass.room || 'N/A'}</span>
-              </div>
-              <div>
-                <span className="text-slate-400 block font-medium">Schedule:</span>
-                <span className="font-bold text-slate-800">{selectedClass.schedule || 'N/A'}</span>
-              </div>
-            </div>
-
-            {/* Enroll Student Form (for Admin or Teacher) */}
-            {(isAdmin || isTeacher) && (
-              <form onSubmit={handleEnrollStudent} className="flex gap-2">
-                <select
-                  required
-                  value={selectedStudentToEnroll}
-                  onChange={(e) => setSelectedStudentToEnroll(e.target.value)}
-                  className="flex-1 px-3.5 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:ring-2 focus:ring-brand-500 focus:outline-none"
-                >
-                  <option value="">Enroll a student to this class...</option>
-                  {allStudents
-                    .filter((s) => !selectedClass.students?.some((enrolled) => enrolled.id === s.id))
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.email})
-                      </option>
-                    ))}
-                </select>
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand-600 text-white font-semibold text-sm hover:bg-brand-500 shadow-sm"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  <span>Enroll</span>
-                </button>
-              </form>
-            )}
-
-            {/* Student Roster Table */}
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <h4 className="text-sm font-bold text-slate-800">
-                  Enrolled Students ({selectedClass.students?.length || 0})
-                </h4>
-              </div>
-
-              {selectedClass.students?.length === 0 ? (
-                <p className="text-sm text-slate-400 text-center py-6 bg-slate-50/50 rounded-xl">
-                  No students currently enrolled in this class.
-                </p>
-              ) : (
-                <div className="border border-slate-100 rounded-xl overflow-hidden divide-y divide-slate-100">
-                  {selectedClass.students?.map((student) => (
-                    <div
-                      key={student.id}
-                      className="p-3 flex items-center justify-between hover:bg-slate-50/80 transition-colors"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-brand-50 text-brand-600 flex items-center justify-center font-bold text-xs">
-                          {student.name[0]}
-                        </div>
-                        <div>
-                          <p className="text-sm font-semibold text-slate-800">{student.name}</p>
-                          <p className="text-xs text-slate-400">{student.email}</p>
-                        </div>
-                      </div>
-
-                      {(isAdmin || isTeacher) && (
-                        <button
-                          onClick={() => handleRemoveStudent(student.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                          title="Remove from class"
-                        >
-                          <UserMinus className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        ) : null}
-      </Modal>
-    </div>
-  );
-};
+  if (!rows && error) return <p role="alert" className="text-sm text-red-700">{error}</p>;
+  if (!rows) return <p role="status" className="text-sm text-slate-500">Loading audit history…</p>;
+  if (!rows.length) return <p className="text-sm text-slate-500">No administrative actions recorded.</p>;
+  return <div className="overflow-x-auto rounded-xl border bg-white">
+    <table className="w-full text-left text-sm">
+      <thead className="border-b bg-slate-50"><tr><th className="p-3">Time</th><th className="p-3">Performed by</th><th className="p-3">Action</th><th className="p-3">Record</th></tr></thead>
+      <tbody>{rows.map((event) => <tr key={event.id} className="border-b last:border-0">
+        <td className="p-3">{new Date(event.created_at).toLocaleString()}</td><td className="p-3">{event.actor_name}</td>
+        <td className="p-3">{event.action.replaceAll('_', ' ')}</td><td className="p-3">{event.entity_type.replaceAll('_', ' ')} #{event.entity_id}</td>
+      </tr>)}</tbody>
+    </table>
+    {error && <p role="alert" className="p-3 text-sm text-red-700">{error}</p>}
+    {hasMore && <div className="border-t p-3">
+      <button className={secondary} disabled={loading} onClick={() => load(rows.at(-1).id)}>{loading ? 'Loading…' : 'Older events'}</button>
+    </div>}
+  </div>;
+}
