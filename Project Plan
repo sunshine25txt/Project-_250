@@ -1,0 +1,119 @@
+# School Management MVP - Implementation Plan
+
+## 1. Project Overview
+A clean, modular School Management MVP featuring Role-Based Access Control (Admin, Teacher, Student), Class & Enrollment management, Attendance tracking, Gradebook, and School Announcements.
+
+## 2. Technology Stack & Constraints
+- **Backend**: Go (1.22+), Chi router (`github.com/go-chi/chi/v5`), PostgreSQL, `pgx/v5` (`github.com/jackc/pgx/v5`), JWT (`github.com/golang-jwt/jwt/v5`), `golang.org/x/crypto/bcrypt`.
+- **Frontend**: React 18, Vite, Tailwind CSS, Lucide icons, Axios/Fetch.
+- **Database**: PostgreSQL 16 with pre-seeded demo dataset.
+- **Orchestration**: Docker Compose (`docker-compose.yml`) runnable with a single command: `docker-compose up --build`.
+
+## 3. Architecture & Directory Structure
+
+```
+/home/suronjit/new_project/
+├── docker-compose.yml
+├── README.md
+├── db/
+│   └── init.sql                     # Postgres schema + seed data with demo accounts
+├── backend/
+│   ├── cmd/server/main.go           # Application entrypoint
+│   ├── internal/
+│   │   ├── config/config.go         # Environment & database configuration
+│   │   ├── database/db.go           # pgxpool connection pool manager
+│   │   ├── models/models.go         # Core structs (User, Class, Attendance, Grade, Announcement)
+│   │   ├── middleware/auth.go       # JWT authentication & RBAC middleware
+│   │   ├── repository/              # Data access layer (pure SQL with pgx)
+│   │   │   ├── user_repo.go
+│   │   │   ├── class_repo.go
+│   │   │   ├── attendance_repo.go
+│   │   │   ├── grade_repo.go
+│   │   │   └── announcement_repo.go
+│   │   ├── service/                 # Business logic layer
+│   │   │   ├── auth_service.go
+│   │   │   ├── user_service.go
+│   │   │   ├── class_service.go
+│   │   │   ├── attendance_service.go
+│   │   │   ├── grade_service.go
+│   │   │   └── announcement_service.go
+│   │   └── handler/                 # HTTP transport layer (Chi routes & handlers)
+│   │       ├── auth_handler.go
+│   │       ├── user_handler.go
+│   │       ├── class_handler.go
+│   │       ├── attendance_handler.go
+│   │       ├── grade_handler.go
+│   │       ├── announcement_handler.go
+│   │       └── stats_handler.go
+│   ├── Dockerfile
+│   ├── go.mod
+│   └── go.sum
+└── frontend/
+    ├── src/
+    │   ├── api/                     # API client & services
+    │   │   ├── client.js
+    │   │   ├── auth.js
+    │   │   ├── classes.js
+    │   │   ├── users.js
+    │   │   ├── attendance.js
+    │   │   └── grades.js
+    │   ├── components/              # Reusable UI components
+    │   │   ├── Navbar.jsx
+    │   │   ├── Sidebar.jsx
+    │   │   ├── StatCard.jsx
+    │   │   ├── Modal.jsx
+    │   │   └── Badge.jsx
+    │   ├── context/
+    │   │   └── AuthContext.jsx      # Authentication & user state
+    │   ├── pages/                   # Application views
+    │   │   ├── Login.jsx            # 1-click Demo credentials login
+    │   │   ├── Dashboard.jsx        # Stats, charts, school overview
+    │   │   ├── Classes.jsx          # Class management & student enrollments
+    │   │   ├── Students.jsx         # Student directory & performance
+    │   │   ├── Teachers.jsx         # Teacher directory & class assignments
+    │   │   ├── Attendance.jsx       # Interactive daily attendance sheet
+    │   │   └── Grades.jsx           # Gradebook & score entry
+    │   ├── App.jsx
+    │   ├── main.jsx
+    │   └── index.css
+    ├── index.html
+    ├── package.json
+    ├── vite.config.js
+    ├── tailwind.config.js
+    ├── postcss.config.js
+    ├── nginx.conf
+    └── Dockerfile
+```
+
+## 4. Key Implementation Steps
+
+1. **Database Schema & Seed (`db/init.sql`)**:
+   - Create tables: `users`, `classes`, `enrollments`, `attendance`, `grades`, `announcements`.
+   - Seed pre-hashed passwords for Admin (`admin@school.com`), Teachers, and Students.
+   - Seed sample classes, enrollments, attendance records, and grades.
+
+2. **Backend Development (Go + Chi + pgx/v5 + JWT)**:
+   - Implement `config` & `database` (pgxpool connection).
+   - Implement `models` defining database structures and request/response DTOs.
+   - Implement `repository` methods using prepared queries and pgx scanner.
+   - Implement `service` methods for authentication (bcrypt, JWT claims), business validation, stats aggregation.
+   - Implement `middleware` for JWT validation and role checking (Admin, Teacher, Student).
+   - Implement `handler` layer returning clean JSON responses.
+   - Wire router in `main.go` with CORS and graceful shutdown.
+   - Create multi-stage `Dockerfile`.
+
+3. **Frontend Development (React + Vite + Tailwind CSS)**:
+   - Scaffold Vite React app with Tailwind CSS configuration.
+   - Create API client handling JWT authorization headers.
+   - Build responsive layout with Sidebar, Navbar, and role badges.
+   - Build 1-click Quick Login for Admin, Teacher, and Student demo testing.
+   - Build Dashboard with metric cards (Total Students, Teachers, Classes, Avg Attendance).
+   - Build Class & Enrollment management view.
+   - Build Attendance tracking view (filter by class/date, mark Present/Absent/Late).
+   - Build Gradebook view (record scores, calculate percentages).
+   - Create multi-stage Nginx `Dockerfile` + `nginx.conf` with reverse proxy.
+
+4. **Docker Compose & README**:
+   - Configure `docker-compose.yml` with healthchecks and proper networking.
+   - Write comprehensive `README.md` with 1-command startup instructions and demo accounts.
+   - Verify build and runtime.
